@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 
 from fakes.clock import FakeClock, fake_waiter
 from fakes.drivers import FAKE_TODAY as TODAY
@@ -10,6 +12,8 @@ from fakes.trees import folder_row
 from office_mcp.features.outlook.actions.gateway import MoveSheet, MoveTarget
 from office_mcp.features.outlook.actions.service import ActionsService
 from office_mcp.features.outlook.listing import parse_rows
+from office_mcp.features.outlook.models import Row
+from office_mcp.features.outlook.notices import Notices
 from office_mcp.features.outlook.rows import RefRegistry, RowFinder
 from office_mcp.features.outlook.window import FocusedTab
 from office_mcp.shared.errors import ActionNotVerifiedError, ElementNotFoundError
@@ -37,12 +41,16 @@ class Mail:
     flagged: bool = False
     count: int = 1
     folder: str = ""
+    pinned: bool = False
+    categories: tuple[str, ...] = ()
 
     def description(self) -> str:
         flags = (["Unread"] if self.unread else []) + (["Flagged"] if self.flagged else [])
+        flags += ["Pinned"] if self.pinned else []
         counted = [f"{self.count} messages"] if self.count > 1 else []
         head = ", ".join([*flags, *counted, self.sender, self.subject])
         located = f" Folder: {self.folder}," if self.folder else ""
+        located += "      Categorized," if self.categories else ""
         return f"  {head},     {self.time},{located}        {self.preview}"
 
 
@@ -73,15 +81,16 @@ class OrganizeOutlook(FakeOutlookGateway):
         self.mails = dict(mails)
         self.select_marks_read = True
         self.row_archive_works = True
+        self.after_archive: Callable[[OrganizeOutlook], None] | None = None
         self.auto_select_next = False
         self.select_ignored = False
-        self.first_select_lands_on_child: set[str] = set()
+        self.selects_landing_on_child: Counter[str] = Counter()
         self.select_extends = False
         self.hidden_selected: set[str] = set()
         self.multi_pane: Node | None = None
+        self.arrivals: dict[str, dict[str, Mail]] = {}
 
-    def message_rows(self) -> list[Node]:
-        self.calls.append("message_rows")
+    def listed(self) -> list[Node]:
         return [
             Node(
                 role="AXRow",
@@ -89,33 +98,38 @@ class OrganizeOutlook(FakeOutlookGateway):
                 handle=handle,
                 selected=handle in self.selected,
             )
-            for handle, mail in self.mails.items()
+            for handle, mail in self.shown_mails().items()
         ]
+
+    def shown_mails(self) -> dict[str, Mail]:
+        return self.arrivals.get(self.folder, self.mails)
 
     def select(self, node: Node) -> None:
         if self.select_ignored:
             self.calls.append(f"ignored_select:{node.handle}")
             return
-        if str(node.handle) in self.first_select_lands_on_child:
-            self.first_select_lands_on_child.discard(str(node.handle))
+        if self.selects_landing_on_child[str(node.handle)] > 0:
+            self.selects_landing_on_child[str(node.handle)] -= 1
             self.calls.append(f"child_select:{node.handle}")
             return
         kept = set(self.selected) if self.select_extends else set()
         super().select(node)
         self.selected |= kept
-        mail = self.mails.get(str(node.handle))
+        mail = self.shown_mails().get(str(node.handle))
         if mail is not None and self.select_marks_read:
             mail.unread = False
 
-    def reading_pane(self) -> Node | None:
+    def reading_pane(self, with_body: bool = True) -> Node | None:
         if self.multi_pane is not None and len(self.selected | self.hidden_selected) > 1:
             return self.multi_pane
-        return super().reading_pane()
+        return super().reading_pane(with_body)
 
     def perform_row_action(self, row: Node, label: str) -> None:
         super().perform_row_action(row, label)
         if label == "Archive" and self.row_archive_works:
             self.remove(str(row.handle))
+        if self.after_archive is not None:
+            self.after_archive(self)
 
     def remove(self, handle: str | None) -> None:
         if handle is None or handle not in self.mails:
@@ -152,6 +166,7 @@ def default_folders() -> list[Node]:
         folder_row("Clients", level=1),
         folder_row("Projects", level=2, handle="clients-projects"),
         folder_row("Travel", level=1),
+        folder_row("Snoozed", level=1),
     ]
 
 
@@ -188,14 +203,21 @@ class FakeActions:
         if path == DELETE:
             self._delete(selected)
         elif path in (ARCHIVE, *TAB_MOVES) or self._recent_move(path):
-            self.outlook.remove(selected)
-        elif path in (MARK_UNREAD, MARK_READ) and selected in self.outlook.mails:
+            self._relocate(selected, path[-1])
+        elif path in (MARK_UNREAD, MARK_READ) and selected in self.outlook.shown_mails():
             self._mark(str(selected), unread=path == MARK_UNREAD)
 
     def _mark(self, handle: str, unread: bool) -> None:
         if unread and not self.unread_sticks:
             return
-        self.outlook.mails[handle].unread = unread
+        self.outlook.shown_mails()[handle].unread = unread
+
+    def _relocate(self, selected: str | None, name: str) -> None:
+        moved = self.outlook.mails.get(selected or "")
+        self.outlook.remove(selected)
+        if moved is not None and name in self.outlook.arrivals:
+            moved.unread = False
+            self.outlook.arrivals[name][str(selected)] = moved
 
     def menu_titles(self, path: tuple[str, ...]) -> tuple[str, ...]:
         self.log("menu_titles:" + " > ".join(path))
@@ -204,7 +226,7 @@ class FakeActions:
         return self.move_titles
 
     def _message_titles(self) -> tuple[str, ...]:
-        mail = self.outlook.mails.get(self.outlook.selected_handle() or "")
+        mail = self.outlook.shown_mails().get(self.outlook.selected_handle() or "")
         if mail is None:
             return ()
         return (MARK_READ[-1],) if mail.unread else (MARK_UNREAD[-1],)
@@ -271,6 +293,80 @@ class FakeActions:
         return len(path) == 3 and path[:2] == ("Message", "Move") and path[2] not in SHEET_TITLES
 
 
+SNOOZE_TITLES = ("Later Today\t14:00", "Tomorrow\tTue 08:00", "Choose a Date")
+CATEGORY_TITLES = ("Blue category", "Red category", "Clear All", "Manage Categories")
+
+
+@dataclass
+class RowMenuActions(FakeActions):
+    offers_pin: bool = True
+    snooze_titles: tuple[str, ...] = SNOOZE_TITLES
+    snoozed_shows: bool = True
+    category_works: bool = True
+    copy_works: bool = True
+
+    def open_row_menu(self) -> Node:
+        self.log("row_menu")
+        mail = self.current()
+        pin = ("Unpin" if mail.pinned else "Pin",) if self.offers_pin else ()
+        return Node(
+            role="AXMenu",
+            handle="row-menu",
+            children=(
+                *(menu_node(title) for title in pin),
+                menu_node("Categorize", *CATEGORY_TITLES),
+                menu_node("Snooze", *self.snooze_titles),
+            ),
+        )
+
+    def current(self) -> Mail:
+        return self.outlook.shown_mails()[str(self.outlook.selected_handle())]
+
+    def checked(self, menu: Node, path: tuple[str, ...]) -> bool | None:
+        return path[-1] in self.current().categories
+
+    def choose(self, menu: Node, path: tuple[str, ...]) -> None:
+        self.log("choose:" + " > ".join(path))
+        mail = self.current()
+        if path in (("Pin",), ("Unpin",)):
+            mail.pinned = path == ("Pin",)
+        elif path[0] == "Categorize" and self.category_works:
+            mail.categories = tuple({*mail.categories} ^ {path[-1]})
+        elif path[0] == "Snooze":
+            self._snooze(path[-1])
+
+    def _snooze(self, title: str) -> None:
+        handle = self.outlook.selected_handle()
+        mail = self.outlook.mails.get(str(handle))
+        self.outlook.remove(handle)
+        if mail is not None and self.snoozed_shows:
+            mail.time = "Snoozed, 21/10/2026"
+            self.outlook.arrivals["Snoozed"] = {str(handle): mail}
+
+    def open_copy_sheet(self) -> MoveSheet:
+        self.log("open_copy_sheet")
+        self.sheet = True
+        return MoveSheet("sheet")
+
+    def opened_sheet(self) -> MoveSheet:
+        self.sheet = True
+        return MoveSheet("sheet")
+
+    def confirm_copy(self, sheet: MoveSheet) -> None:
+        self.log("confirm_copy")
+        self.sheet = False
+        copied = self.current()
+        if self.copy_works:
+            folder = self.targets[0].folder
+            self.outlook.arrivals.setdefault(folder, {})["copy"] = replace(copied)
+
+
+def menu_node(title: str, *children: str) -> Node:
+    return Node(
+        role="AXMenuItem", title=title, children=tuple(menu_node(child) for child in children)
+    )
+
+
 @dataclass
 class ActionsRig:
     service: ActionsService
@@ -279,6 +375,7 @@ class ActionsRig:
     scope_log: list[str]
     clock: FakeClock
     registry: RefRegistry
+    notices: Notices = field(default_factory=Notices)
 
     def deadline(self, seconds: float = 60.0) -> Deadline:
         return Deadline.after(self.clock, seconds)
@@ -286,8 +383,12 @@ class ActionsRig:
     def key(self, handle: str) -> str:
         return self.outlook.key_of(handle)
 
+    def row(self, key: str) -> Row:
+        rows = parse_rows(self.outlook.listed(), TODAY)
+        return next(row for row in rows if row.summary.key == key)
+
     def visible(self) -> list[str]:
-        return [call for call in self.outlook.calls if call not in ("message_rows", "folder_rows")]
+        return self.outlook.visible_calls()
 
 
 def actions_rig(
@@ -295,15 +396,17 @@ def actions_rig(
     folder: str = "Inbox",
     tab: FocusedTab | None = FocusedTab.FOCUSED,
     outcome: FocusOutcome = FocusOutcome.RESTORED,
+    make_actions: Callable[[OrganizeOutlook], FakeActions] | None = None,
 ) -> ActionsRig:
     outlook = OrganizeOutlook(mails)
     outlook.folder = folder
     outlook.tab = tab
-    actions = FakeActions(outlook)
+    actions = (make_actions or FakeActions)(outlook)
     clock = FakeClock()
     waiter = fake_waiter(clock)
     registry = RefRegistry()
     factory, log = recording_factory(outcome)
+    notices = Notices()
     service = ActionsService(
         outlook=outlook,
         gateway=actions,
@@ -311,8 +414,10 @@ def actions_rig(
         scopes=factory,
         waiter=waiter,
         today=lambda: TODAY,
+        notices=notices,
+        copies=actions if isinstance(actions, RowMenuActions) else None,
     )
-    return ActionsRig(service, outlook, actions, log, clock, registry)
+    return ActionsRig(service, outlook, actions, log, clock, registry, notices)
 
 
 def deleted_items_alert() -> Node:

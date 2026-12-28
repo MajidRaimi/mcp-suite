@@ -3,7 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import suppress
 
-from office_mcp.shared.ax import MENU_OPEN_CODES, AxApp
+from office_mcp.features.teams.rail import TeamsApp, rail_button
+from office_mcp.shared.ax import MENU_OPEN_CODES, AxApp, as_bool
 from office_mcp.shared.errors import ElementNotFoundError, MenuStuckError, OfficeError
 from office_mcp.shared.events import InputEvents, Key, Shortcut
 from office_mcp.shared.menus import ITEM_ROLES
@@ -15,12 +16,18 @@ TEAMS_APP_NAME = "Microsoft Teams"
 STANDARD_WINDOW = "AXStandardWindow"
 MENU_ROLE = "AXMenu"
 DIALOG = "AXApplicationDialog"
-SETTLE_TIMEOUT = 12.0
-SETTLED_MIN_NODES = 200
+MAIN_TITLE_MARK = " | "
+PRESS = "AXPress"
+EXPANDED = "AXExpanded"
 MENU_WAIT = 3.0
 CLOSE_WAIT = 1.5
+KEYBOARD_WAIT = 2.0
 MAX_POPUP_ROUNDS = 5
 ESCAPE = Shortcut(Key.ESCAPE)
+KEYBOARD_ELSEWHERE = (
+    "the keyboard is not in the main Teams window (another Teams window may be in front), so no "
+    "key was pressed"
+)
 PERSISTENT_PANEL_PREFIXES = ("calv2-sf-tracking-view",)
 
 
@@ -49,18 +56,21 @@ class AxTeams:
         self._app = app
         self._events = events
         self._waiter = waiter
-        self._settled = False
+        self._main: object | None = None
 
     def snapshot(self) -> Node:
         self._app.require_trust()
-        if self._settled:
-            return self._app.snapshot(self._window())
-        node = self._settle()
-        self._settled = True
-        return node
+        windows = self._standard_windows()
+        if len(windows) < 2:
+            self._main = self._app.window_or_launch(self._is_standard)
+            return self._app.snapshot(self._main)
+        return self._main_window(windows)
+
+    def look(self, node: Node) -> Node:
+        return self._app.snapshot(self.element(node))
 
     def press(self, node: Node) -> None:
-        self._app.perform(self.element(node), "AXPress", node.label())
+        self._app.perform(self.element(node), PRESS, node.label())
 
     def scroll_into_view(self, node: Node) -> None:
         self._app.perform(self.element(node), "AXScrollToVisible", node.label())
@@ -93,12 +103,37 @@ class AxTeams:
         return closed
 
     def press_key(self, shortcut: Shortcut) -> None:
+        self._require_keyboard()
         self._events.press(self._app.require_pid(), shortcut)
 
     def element(self, node: Node) -> object:
         if node.handle is None:
             raise ElementNotFoundError("cannot act on a Teams element without a handle")
         return node.handle
+
+    def expanded(self, node: Node) -> bool | None:
+        return as_bool(self._app.attribute(self.element(node), EXPANDED))
+
+    def pressable(self, node: Node) -> bool:
+        return PRESS in self._app.actions(self.element(node))
+
+    def _require_keyboard(self) -> None:
+        if self._main is None:
+            self.snapshot()
+        window = self._main
+        if window is None:
+            raise MenuStuckError(KEYBOARD_ELSEWHERE)
+        if self._has_keyboard(window):
+            return
+        with suppress(OfficeError):
+            self._app.set_attribute(window, "AXMain", True)
+            self._app.perform(window, "AXRaise", "main window", tolerate=MENU_OPEN_CODES)
+        if self._waiter.until(lambda: self._has_keyboard(window), KEYBOARD_WAIT) is None:
+            raise MenuStuckError(KEYBOARD_ELSEWHERE)
+
+    def _has_keyboard(self, window: object) -> bool:
+        focused = self._app.attribute(self._app.application(), "AXFocusedWindow")
+        return focused is not None and self._app.same(focused, window)
 
     def _escape(self, popup: Node) -> None:
         target = popup.find(lambda node: node is not popup and node.role in ITEM_ROLES) or popup
@@ -112,18 +147,24 @@ class AxTeams:
     def _gone(self, popup: Node) -> bool:
         return popup.handle is None or self._app.attribute(popup.handle, "AXRole") is None
 
-    def _window(self) -> object:
-        return self._app.window_or_launch(
-            lambda window: self._app.text(window, "AXSubrole") == STANDARD_WINDOW
-        )
+    def _is_standard(self, window: object) -> bool:
+        return self._app.text(window, "AXSubrole") == STANDARD_WINDOW
 
-    def _settle(self) -> Node:
-        latest: list[Node] = []
+    def _standard_windows(self) -> list[object]:
+        return [window for window in self._app.windows() if self._is_standard(window)]
 
-        def sample() -> int:
-            node = self._app.snapshot(self._window())
-            latest[:] = [node]
-            return sum(1 for _ in node.walk())
+    def _main_window(self, windows: list[object]) -> Node:
+        roots: list[Node] = []
+        for window in sorted(windows, key=self._unlikely_main):
+            root = self._app.snapshot(window)
+            if rail_button(root, TeamsApp.CHAT) is not None:
+                self._main = window
+                return root
+            roots.append(root)
+        self._main = None
+        return roots[0]
 
-        self._waiter.settle(sample, minimum=SETTLED_MIN_NODES, timeout=SETTLE_TIMEOUT)
-        return latest[0]
+    def _unlikely_main(self, window: object) -> int:
+        if self._main is not None and self._app.same(self._main, window):
+            return 0
+        return 1 if MAIN_TITLE_MARK in self._app.text(window, "AXTitle") else 2

@@ -21,6 +21,12 @@ class ScriptedTeamsGateway(FakeTeamsGateway):
     ) -> None:
         super().__init__(screens)
         self.on_value = on_value
+        self.on_focus: Callable[[Node], None] | None = None
+
+    def focus(self, node: Node) -> None:
+        super().focus(node)
+        if self.on_focus is not None:
+            self.on_focus(node)
 
     def set_value(self, node: Node, text: str) -> None:
         super().set_value(node, text)
@@ -109,13 +115,23 @@ def search_box(value: str = "") -> Node:
     return Node(role="AXComboBox", dom_id="ms-searchux-input", value=value, handle="search-box")
 
 
-def search_popup(*texts: str) -> Node:
+def search_popup(*items: Node) -> Node:
     return Node(
         role="AXList",
         title="Search suggestions",
         dom_id="ms-searchux-popup-0a1b",
-        children=tuple(static(text) for text in texts),
+        children=(Node(role="AXGroup", subrole="AXApplicationGroup", children=items),),
     )
+
+
+def search_item(label: str, runs: tuple[str, ...], detail: str = "", time: str = "") -> Node:
+    parts = [Node(role="AXGroup", children=tuple(static(run) for run in runs))]
+    if detail:
+        inner = Node(role="AXGroup", children=(static(detail),))
+        parts.append(Node(role="AXGroup", children=(inner,)))
+    if time:
+        parts.append(static(time))
+    return Node(role="AXStaticText", value=label, dom_id="x1y2z3", children=tuple(parts))
 
 
 def team_row(team_id: str, name: str, unread: bool = False) -> Node:

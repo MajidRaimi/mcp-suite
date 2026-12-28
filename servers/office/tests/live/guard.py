@@ -8,6 +8,8 @@ SELF_THREAD_VARIABLE = "OFFICE_MCP_LIVE_SELF_THREAD"
 RUN_VARIABLE = "OFFICE_MCP_LIVE_RUN"
 SUBJECT_PREFIX = "[mcp-suite test]"
 TEAMS_PREFIX = "teams:"
+OUTLOOK_SELF = "outlook:self"
+TEAMS_SELF = "teams:self"
 
 
 class LiveRefusal(Exception):
@@ -41,10 +43,16 @@ def allowlist_entries(status: Mapping[str, object]) -> list[str]:
 def self_targets(status: Mapping[str, object], environ: Mapping[str, str]) -> SelfTargets:
     account = text_field(status, "outlook_account").lower()
     thread = environ.get(SELF_THREAD_VARIABLE, "").strip() or text_field(status, "self_chat_thread")
-    expected = sorted([account, f"{TEAMS_PREFIX}{thread}".lower()])
+    mail = {account, OUTLOOK_SELF}
+    chats = {f"{TEAMS_PREFIX}{thread}".lower()}
+    if thread == status.get("self_chat_thread"):
+        chats.add(TEAMS_SELF)
     found = allowlist_entries(status)
-    if found != expected:
-        raise LiveRefusal(f"send_only_to must be exactly {expected} for a live run, found {found}")
+    if len(found) != 2 or not mail & set(found) or not chats & set(found):
+        raise LiveRefusal(
+            f"send_only_to must be one of {sorted(mail)} and one of {sorted(chats)} for a live "
+            f"run, found {found}"
+        )
     return SelfTargets(account=account, self_thread=thread)
 
 

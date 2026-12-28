@@ -25,6 +25,7 @@ def test_new_defaults() -> None:
     assert settings.lock_file == Path.home() / "Library" / "Caches" / "office-mcp" / "ui.lock"
     assert (settings.lock_timeout, settings.stale_after) == (20.0, 10.0)
     assert settings.download_dir is None
+    assert settings.upload_dir is None
     assert settings.teams_max_members == 25
     assert settings.owner_email is None
 
@@ -46,6 +47,7 @@ def test_reads_every_new_variable(tmp_path: Path) -> None:
             "OFFICE_MCP_LOCK_TIMEOUT": "45.5",
             "OFFICE_MCP_STALE_AFTER": "5",
             "OFFICE_MCP_DOWNLOAD_DIR": str(tmp_path / "downloads"),
+            "OFFICE_MCP_UPLOAD_DIR": "~/Downloads/Office uploads",
             "OFFICE_MCP_TEAMS_MAX_MEMBERS": "8",
             "OFFICE_MCP_OWNER_EMAIL": "Jane@Example.com",
         }
@@ -65,6 +67,7 @@ def test_reads_every_new_variable(tmp_path: Path) -> None:
     assert settings.lock_file == Path.home() / "locks" / "ui.lock"
     assert (settings.lock_timeout, settings.stale_after) == (45.5, 5.0)
     assert settings.download_dir == tmp_path / "downloads"
+    assert settings.upload_dir == Path.home() / "Downloads" / "Office uploads"
     assert settings.teams_max_members == 8
     assert settings.owner_email == "jane@example.com"
 
@@ -134,3 +137,81 @@ def test_parse_bool_false_words(raw: str) -> None:
 def test_invalid_new_values_raise(variable: str, value: str, message: str) -> None:
     with pytest.raises(SettingsError, match=message):
         Settings.from_env({variable: value})
+
+
+@pytest.mark.parametrize(
+    ("raw", "path"),
+    [
+        ("", ()),
+        ("General", ("General",)),
+        (" Internal >  Staff only ", ("Internal", "Staff only")),
+    ],
+)
+def test_default_sensitivity_is_a_label_path(raw: str, path: tuple[str, ...]) -> None:
+    settings = Settings.from_env({"OFFICE_MCP_DEFAULT_SENSITIVITY": raw})
+
+    assert settings.default_sensitivity == path
+
+
+@pytest.mark.parametrize("raw", [">", "Internal >", "A > B > C > D"])
+def test_a_broken_default_sensitivity_is_refused(raw: str) -> None:
+    with pytest.raises(SettingsError, match="OFFICE_MCP_DEFAULT_SENSITIVITY"):
+        Settings.from_env({"OFFICE_MCP_DEFAULT_SENSITIVITY": raw})
+
+
+@pytest.mark.parametrize("raw", ["", "   "])
+def test_a_blank_upload_dir_leaves_attachments_off(raw: str) -> None:
+    assert Settings.from_env({"OFFICE_MCP_UPLOAD_DIR": raw}).upload_dir is None
+
+
+def test_the_upload_dir_may_be_a_full_path_with_a_trailing_slash() -> None:
+    folder = Path.home() / "Downloads" / "Office uploads"
+
+    assert Settings.from_env({"OFFICE_MCP_UPLOAD_DIR": f"{folder}/"}).upload_dir == folder
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ("Downloads/Office uploads", "absolute path"),
+        ("~/Downloads", "directly inside"),
+        ("~/Downloads/..", "directly inside"),
+        ("~/Downloads/../Documents", "directly inside"),
+        ("~/Downloads/Office/uploads", "directly inside"),
+        ("~/Documents/Office uploads", "directly inside"),
+        ("/tmp/Downloads/Office uploads", "directly inside"),
+        ("~/Downloads/.uploads", "directly inside"),
+    ],
+)
+def test_an_upload_dir_the_attach_panel_cannot_reach_is_refused(raw: str, message: str) -> None:
+    with pytest.raises(SettingsError, match=f"OFFICE_MCP_UPLOAD_DIR.*{message}"):
+        Settings.from_env({"OFFICE_MCP_UPLOAD_DIR": raw})
+
+
+@pytest.mark.parametrize(
+    "download",
+    [
+        "~/Downloads/Office uploads",
+        "~/Downloads/office UPLOADS/",
+        "~/Downloads/Other/../Office uploads",
+    ],
+)
+def test_received_files_never_land_in_the_upload_dir(download: str) -> None:
+    with pytest.raises(SettingsError, match="must differ from OFFICE_MCP_DOWNLOAD_DIR"):
+        Settings.from_env(
+            {
+                "OFFICE_MCP_UPLOAD_DIR": "~/Downloads/Office uploads",
+                "OFFICE_MCP_DOWNLOAD_DIR": download,
+            }
+        )
+
+
+def test_upload_and_download_dirs_can_sit_side_by_side() -> None:
+    settings = Settings.from_env(
+        {
+            "OFFICE_MCP_UPLOAD_DIR": "~/Downloads/Office uploads",
+            "OFFICE_MCP_DOWNLOAD_DIR": "~/Downloads/Office received",
+        }
+    )
+
+    assert settings.upload_dir != settings.download_dir

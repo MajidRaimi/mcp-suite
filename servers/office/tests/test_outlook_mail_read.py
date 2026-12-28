@@ -15,10 +15,11 @@ from fakes.p1_mail import (
 from fakes.trees import folder_row, load_more_row, outlook_row, outlook_rows
 
 from office_mcp.features.outlook.listing import parse_rows
+from office_mcp.features.outlook.mail.records import email_record
 from office_mcp.features.outlook.reading import parse_email
 from office_mcp.features.outlook.service import MailView, clock_minutes, merge_newest_first
 from office_mcp.features.outlook.window import FocusedTab
-from office_mcp.shared.errors import ActionNotVerifiedError, TargetError
+from office_mcp.shared.errors import TargetError
 from office_mcp.shared.runner import Deadline
 
 TODAY_ROW = mail_row("Alice Example", "Project Atlas budget", "9:15 AM", "Numbers attached")
@@ -113,6 +114,7 @@ def test_a_conversation_expanded_by_the_read_is_collapsed_again() -> None:
     gateway = gateway_with(UNREAD_ROW)
     gateway.panes["row0"] = reading_pane(PaneSpec(subject="Atlas review"))
     gateway.expand_on_select["row0"] = EXPANDED_HEADER
+    gateway.front = True
     rig = mail_rig(gateway)
 
     email = rig.mail.read("review", None)
@@ -128,6 +130,7 @@ def test_a_conversation_that_stays_expanded_is_reported() -> None:
     gateway.panes["row0"] = reading_pane(PaneSpec(subject="Atlas newsletter"))
     gateway.expand_on_select["row0"] = "Expanded,  2 messages,  Atlas newsletter,     10:05 AM,  "
     gateway.collapse_ignored = True
+    gateway.front = True
     rig = mail_rig(gateway)
 
     email = rig.mail.read("newsletter", None)
@@ -181,14 +184,28 @@ def test_latest_message_takes_keys_only() -> None:
     assert rig.gateway.selected == set()
 
 
-def test_latest_message_raises_when_unread_cannot_be_restored() -> None:
+def test_a_background_read_never_takes_the_front_only_to_collapse_a_thread() -> None:
+    gateway = gateway_with(OTHER_ROW)
+    gateway.panes["row0"] = reading_pane(PaneSpec(subject="Atlas newsletter"))
+    gateway.expand_on_select["row0"] = "Expanded,  2 messages,  Atlas newsletter,     10:05 AM,  "
+    rig = mail_rig(gateway)
+
+    email = rig.mail.read("newsletter", None)
+
+    assert email.notes == ()
+    assert "collapse" not in gateway.calls
+    assert rig.rig.workspace.activations == []
+
+
+def test_latest_message_warns_when_unread_cannot_be_restored() -> None:
     gateway = gateway_with(UNREAD_ROW)
     gateway.panes["row0"] = reading_pane(PaneSpec(subject="Atlas review"))
     rig = mail_rig(gateway, ignored_unread=5)
     key = rig.mail.conversations("Inbox", False, None, 0)[0].key
 
-    with pytest.raises(ActionNotVerifiedError, match="unread again"):
-        rig.mail.latest_message(key, None)
+    assert rig.mail.latest_message(key, None).key == key
+    (warning,) = rig.mail.warnings()
+    assert "unread again" in warning
 
 
 def test_read_returns_thread_messages_and_attachments() -> None:
@@ -202,7 +219,7 @@ def test_read_returns_thread_messages_and_attachments() -> None:
     )
     rig = mail_rig(gateway)
 
-    record = rig.mail.read("budget", None, max_messages=5).to_record()
+    record = email_record(rig.mail.read("budget", None, max_messages=5), ())
 
     first, second = record["messages"]
     assert first["from"] == "Alice Example <alice@example.com>"
@@ -327,6 +344,14 @@ def test_merge_sorts_by_date_then_clock() -> None:
     assert clock_minutes("Yesterday") == -1
 
 
+def test_merge_keeps_look_alikes_of_one_tab_and_drops_repeats_across_tabs() -> None:
+    twins = [row.summary for row in parse_rows(outlook_rows(TODAY_ROW, TODAY_ROW), FAKE_TODAY)]
+    single = [row.summary for row in parse_rows(outlook_rows(UNREAD_ROW), FAKE_TODAY)]
+
+    assert len(merge_newest_first(twins, [])) == 2
+    assert len(merge_newest_first(single, single)) == 1
+
+
 def test_listed_keys_remember_their_tab() -> None:
     gateway = gateway_with(TODAY_ROW)
     gateway.tab_rows = {
@@ -342,3 +367,16 @@ def test_listed_keys_remember_their_tab() -> None:
 
     assert email.summary is not None and email.summary.view == "focused"
     assert gateway.tab is FocusedTab.OTHER
+
+
+@pytest.mark.parametrize(("days", "warned"), [(30, True), (None, False)])
+def test_a_day_range_that_was_not_fully_loaded_is_said(days: int | None, warned: bool) -> None:
+    gateway = MailGateway(rows=[*outlook_rows(TODAY_ROW), load_more_row()])
+    clock = FakeClock(9.0)
+    rig = mail_rig(gateway)
+
+    found = rig.mail.conversations("Inbox", False, days, 0, deadline=Deadline(clock, 10.0))
+
+    assert len(found) == 1
+    warnings = rig.rig.driver.notices.take()
+    assert any("older mail is missing here" in warning for warning in warnings) is warned

@@ -133,6 +133,26 @@ def test_multi_line_text_is_pasted_and_the_clipboard_is_restored() -> None:
     assert posted(rig.world, BOB)[-1] == text
 
 
+def test_blank_lines_missing_from_the_box_value_are_read_from_its_paragraphs() -> None:
+    rig = writing_rig(standard_world())
+    text = "Line one\nLine two\n\nLine four\n\n\nLine seven"
+
+    result = rig.service.send(request(BOB, text), rig.deadline())
+
+    assert result.status is SendStatus.SENT
+    assert posted(rig.world, BOB)[-1] == text
+
+
+def test_a_lost_blank_line_is_still_noticed() -> None:
+    world = standard_world(WorldOptions(substitutions={"\n\n": "\n"}))
+    rig = writing_rig(world, guard=RecordingGuard())
+
+    with pytest.raises(TextEntryError):
+        rig.service.send(request(BOB, "Line one\n\nLine three"), rig.deadline())
+
+    assert world.commits == 0
+
+
 def test_early_send_during_paste_aborts_without_a_commit() -> None:
     rig = writing_rig(standard_world(WorldOptions(send_on_newline=True)))
 
@@ -326,6 +346,25 @@ def test_a_chat_switch_before_send_refuses_and_keeps_the_text_without_any_key() 
     assert KEPT_NOTE in caught.value.__notes__
     assert rig.events.shortcuts() == [PASTE]
     assert world.box_text(ALICE) == ""
+
+
+def test_a_chat_switch_before_the_paste_types_nothing_anywhere() -> None:
+    world = standard_world()
+
+    class SwitchingGuard(RecordingGuard):
+        def require_clean(self, draft: Draft) -> Review:
+            review = super().require_clean(draft)
+            if draft.recipients:
+                world.open_thread = ALICE
+            return review
+
+    rig = writing_rig(world, guard=SwitchingGuard())
+
+    with pytest.raises(TargetError, match="does not show the chat"):
+        rig.service.send(request(BOB), rig.deadline())
+
+    assert world.commits == 0 and rig.events.shortcuts() == []
+    assert world.box_text(ALICE) == "" and world.box_text(BOB) == ""
 
 
 def test_a_chat_switch_during_the_clear_presses_no_backspace() -> None:

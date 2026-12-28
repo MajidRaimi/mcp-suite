@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC
+
 import pytest
 from conftest import TODAY
-from fakes.clock import fake_waiter
+from fakes.clock import FakeClock, fake_waiter
 from fakes.teams_gateway import FakeTeamsGateway
-from fakes.trees import chat_row, message, teams_window
+from fakes.trees import chat_header, chat_row, message, teams_window
 
 from office_mcp.features.teams.chats.models import ChatRow
 from office_mcp.features.teams.chats.opener import ChatOpener, resolve_for_write, shows_thread
 from office_mcp.features.teams.chats.parse import parse_chats
 from office_mcp.features.teams.chats.service import ChatService
+from office_mcp.features.teams.header import open_thread_id
+from office_mcp.features.teams.identity import ThreadIdentity
+from office_mcp.features.teams.messages.parse import parse_messages
 from office_mcp.shared.errors import (
     AmbiguousTargetError,
     ForbiddenActionError,
@@ -17,6 +23,7 @@ from office_mcp.shared.errors import (
     UiTimeoutError,
 )
 from office_mcp.shared.node import Node
+from office_mcp.shared.waiting import Waiter
 
 TODAY_ROWS = [
     chat_row("19:bob@unq.gbl.spaces", "Bob Sample", "ok", "10/19"),
@@ -24,7 +31,9 @@ TODAY_ROWS = [
     chat_row("19:sam1@unq.gbl.spaces", "Sam Alpha", "x", "10/18"),
     chat_row("19:sam2@unq.gbl.spaces", "Sam Alpha", "y", "10/17"),
 ]
+ALICE = "19:alice@unq.gbl.spaces"
 BOB = "19:bob@unq.gbl.spaces"
+SAM = "19:sam1@unq.gbl.spaces"
 
 
 def rows() -> list[ChatRow]:
@@ -36,12 +45,30 @@ def opener_for(gateway: FakeTeamsGateway) -> ChatOpener:
     return ChatOpener(gateway, ChatService(gateway, lambda: TODAY, waiter), waiter)
 
 
+def alice_open() -> Node:
+    return teams_window(
+        "Chat | Alice Example",
+        TODAY_ROWS,
+        message("1780000000000", "Alice Example", "secret", "October 1, 2026 9:00 AM"),
+        thread=ALICE,
+    )
+
+
 def bob_open() -> Node:
     return teams_window(
         "Chat | Bob Sample",
         TODAY_ROWS,
         message("1790000000000", "Bob Sample", "hello", "October 19, 2026 9:00 AM"),
         thread=BOB,
+    )
+
+
+def sam_open() -> Node:
+    return teams_window(
+        "Chat | Sam Alpha",
+        TODAY_ROWS,
+        message("1795000000000", "Sam Alpha", "private", "October 18, 2026 9:00 AM"),
+        thread=SAM,
     )
 
 
@@ -104,6 +131,190 @@ def test_opener_times_out_when_another_chat_opens() -> None:
 
     with pytest.raises(UiTimeoutError):
         opener_for(gateway).open(BOB, for_write=True)
+
+
+class ReusedHeader:
+    def __init__(self) -> None:
+        self.gateway = FakeTeamsGateway([])
+        self.gateway.on_press = self.press
+        self.open = ALICE
+        self.reported = ALICE
+        self.gateway.show(self.render())
+
+    def press(self, node: Node) -> None:
+        self.open = str(node.handle)
+        self.gateway.show(self.render())
+
+    def renew(self) -> None:
+        self.reported = self.open
+        self.gateway.show(self.render())
+
+    def render(self) -> Node:
+        window, name = {
+            BOB: (bob_open(), "Bob Sample"),
+            ALICE: (alice_open(), "Alice Example"),
+            SAM: (sam_open(), "Sam Alpha"),
+        }[self.open]
+        kids = [
+            chat_header(self.reported, [name], name) if kid.dom_id.startswith("chat-h") else kid
+            for kid in window.children
+        ]
+        return replace(window, children=tuple(kids))
+
+    def opener(self) -> ChatOpener:
+        waiter = fake_waiter()
+        chats = ChatService(self.gateway, lambda: TODAY, waiter)
+        return ChatOpener(self.gateway, chats, waiter, self.renew)
+
+
+def test_a_reused_header_that_still_names_the_old_chat_does_not_block_the_opening() -> None:
+    teams = ReusedHeader()
+
+    opened = teams.opener().open(BOB, for_write=False)
+
+    assert open_thread_id(opened.root) == BOB
+    assert teams.gateway.pressed == [BOB]
+
+
+def test_a_header_id_that_matches_by_accident_is_not_proof_of_the_open_chat() -> None:
+    teams = ReusedHeader()
+    identity = ThreadIdentity(teams.gateway, fake_waiter(), lambda: None)
+    teams.open, teams.reported = ALICE, BOB
+    teams.gateway.show(teams.render(), alice_open())
+
+    assert identity.confirm(BOB, "Bob Sample") is None
+
+
+@pytest.mark.parametrize(
+    ("listed_name", "confirmed"),
+    [("Bob Sample", False), ("Alice Example (External)", True), ("", True)],
+)
+def test_a_header_that_keeps_naming_somebody_else_never_confirms_a_personal_chat(
+    listed_name: str, confirmed: bool
+) -> None:
+    teams = ReusedHeader()
+    identity = ThreadIdentity(teams.gateway, fake_waiter(), lambda: None)
+    teams.open, teams.reported = ALICE, BOB
+    teams.gateway.show(teams.render())
+
+    assert (identity.confirm(BOB, listed_name) is not None) is confirmed
+
+
+def test_a_group_whose_header_lists_its_people_is_confirmed_by_its_id() -> None:
+    group = "19:atlas@thread.v2"
+    header = chat_header(group, ["Alice Example", "Bob Sample"], "Alice Example, Bob Sample")
+    gateway = FakeTeamsGateway([Node(role="AXWindow", children=(header,))])
+
+    identity = ThreadIdentity(gateway, fake_waiter(), lambda: None)
+
+    assert identity.confirm(group, "Atlas team") is not None
+
+
+def test_a_chat_switch_during_the_second_look_is_noticed() -> None:
+    teams = ReusedHeader()
+    teams.open = teams.reported = BOB
+    teams.gateway.show(teams.render())
+    clock = FakeClock()
+
+    def switch_while_waiting(seconds: float) -> None:
+        clock.sleep(seconds)
+        teams.open = ALICE
+        teams.gateway.show(teams.render())
+
+    waiter = Waiter(clock, switch_while_waiting)
+    identity = ThreadIdentity(teams.gateway, waiter, teams.renew)
+
+    assert identity.confirm(BOB, "Bob Sample, HR") is None
+
+
+def test_a_busy_chat_opens_when_its_pane_arrives_late() -> None:
+    gateway = FakeTeamsGateway([alice_open()])
+    waiting = Node(
+        role="AXWindow",
+        title="Chat | Bob Sample",
+        children=(Node(role="AXGroup", children=tuple(TODAY_ROWS)),),
+    )
+    gateway.on_press = lambda node: gateway.show(*[waiting] * 12, bob_open())
+
+    opened = opener_for(gateway).open(BOB, for_write=False)
+
+    assert opened.thread_id == BOB
+    assert [message.text for message in parse_messages(opened.root, UTC)] == ["hello"]
+
+
+def test_a_press_that_opened_nothing_is_repeated_once_on_a_fresh_row() -> None:
+    gateway = FakeTeamsGateway([alice_open()])
+    presses: list[object] = []
+
+    def press(node: Node) -> None:
+        presses.append(node.handle)
+        if len(presses) == 2:
+            gateway.show(bob_open())
+
+    gateway.on_press = press
+
+    assert opener_for(gateway).open(BOB, for_write=False).thread_id == BOB
+    assert presses == [BOB, BOB]
+    assert gateway.close_calls == 1
+
+
+def test_messages_of_the_previous_chat_are_never_taken_for_the_new_one() -> None:
+    old_messages = message("1780000000000", "Alice Example", "secret", "October 1, 2026 9:00 AM")
+    half_way = teams_window("Chat | Bob Sample", TODAY_ROWS, old_messages, thread=BOB)
+    gateway = FakeTeamsGateway([alice_open()])
+    gateway.on_press = lambda node: gateway.show(half_way, half_way, half_way, bob_open())
+
+    opened = opener_for(gateway).open(BOB, for_write=False)
+
+    assert [message.text for message in parse_messages(opened.root, UTC)] == ["hello"]
+
+
+def test_a_chat_switch_while_the_messages_load_is_never_read_as_the_asked_chat() -> None:
+    teams = ReusedHeader()
+    clock = FakeClock()
+
+    def switch_while_waiting(seconds: float) -> None:
+        clock.sleep(seconds)
+        teams.open = teams.reported = SAM
+        teams.gateway.show(teams.render())
+
+    waiter = Waiter(clock, switch_while_waiting)
+    chats = ChatService(teams.gateway, lambda: TODAY, waiter)
+    opener = ChatOpener(teams.gateway, chats, waiter, teams.renew)
+
+    with pytest.raises(UiTimeoutError, match="nothing was read"):
+        opener.open(BOB, for_write=False)
+
+
+def test_a_chat_left_on_another_tab_is_put_back_on_its_messages() -> None:
+    tab = Node(role="AXRadioButton", dom_id="com.microsoft.chattabs.chat", handle="chat-tab")
+    files = Node(
+        role="AXWindow",
+        title="Chat | Bob Sample",
+        children=(chat_header(BOB), tab, Node(role="AXGroup", children=tuple(TODAY_ROWS))),
+    )
+    gateway = FakeTeamsGateway([files])
+    gateway.on_press = lambda node: gateway.show(bob_open())
+
+    opener_for(gateway).open(BOB, for_write=False)
+
+    assert gateway.pressed == ["chat-tab"]
+
+
+def test_a_chat_without_messages_still_opens() -> None:
+    empty = teams_window("Chat | Bob Sample", TODAY_ROWS, [], thread=BOB)
+    gateway = FakeTeamsGateway([alice_open()])
+    gateway.on_press = lambda node: gateway.show(empty)
+
+    assert opener_for(gateway).open(BOB, for_write=False).root is empty
+
+
+def test_a_chat_with_the_right_title_but_no_header_is_not_confirmed() -> None:
+    titled = teams_window("Chat | Bob Sample", TODAY_ROWS, [])
+    gateway = FakeTeamsGateway([titled])
+
+    with pytest.raises(UiTimeoutError):
+        opener_for(gateway).open(BOB, for_write=False)
 
 
 def test_find_self_looks_up_a_row_by_thread_id() -> None:

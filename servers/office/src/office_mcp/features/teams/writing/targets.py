@@ -20,6 +20,7 @@ from office_mcp.features.teams.header import (
     participant_count,
     thread_kind,
 )
+from office_mcp.features.teams.identity import ThreadIdentity
 from office_mcp.features.teams.messages.models import Message
 from office_mcp.features.teams.messages.parse import (
     BODY_PREFIX,
@@ -27,6 +28,7 @@ from office_mcp.features.teams.messages.parse import (
     open_chat_name,
     parse_messages,
 )
+from office_mcp.features.teams.writing.newchat import draft_thread_id
 from office_mcp.shared.errors import (
     ForbiddenActionError,
     TargetError,
@@ -53,6 +55,7 @@ class OpenedTarget:
     root: Node
     messages: tuple[Message, ...]
     members: int | None
+    new_message: bool = False
 
     @property
     def thread_id(self) -> str:
@@ -148,8 +151,12 @@ def require_size_ok(row: ChatRow, members: int | None, group_ok: bool, limit: in
         )
 
 
+def shown_thread(root: Node) -> str | None:
+    return open_thread_id(root) or draft_thread_id(root)
+
+
 def require_open_thread(root: Node, thread_id: str) -> Node:
-    opened = open_thread_id(root)
+    opened = shown_thread(root)
     if opened != thread_id:
         raise TargetError(
             f"Teams does not show the chat {thread_id} (it shows {opened or 'no chat'}); "
@@ -190,12 +197,14 @@ class ChatTargets:
         gateway: TeamsGateway,
         waiter: Waiter,
         zone: tzinfo,
+        identity: ThreadIdentity,
     ) -> None:
         self._chats = chats
         self._opener = opener
         self._gateway = gateway
         self._waiter = waiter
         self._zone = zone
+        self._identity = identity
 
     def resolve(self, query: str) -> ChatRow:
         return pick_listed_or_shown(query, self._chats.rows(), self._gateway.snapshot())
@@ -221,6 +230,14 @@ class ChatTargets:
 
     def now(self, thread_id: str) -> Node:
         return require_open_thread(self._gateway.snapshot(), thread_id)
+
+    def confirmed(self, target: OpenedTarget) -> Node:
+        root = self._identity.confirm(target.thread_id, target.name, shown_thread)
+        if root is None:
+            raise TargetError(
+                f"Teams does not show the chat {target.name!r} any more; nothing was done"
+            )
+        return root
 
     def messages(self, root: Node) -> tuple[Message, ...]:
         return tuple(parse_messages(root, self._zone))
@@ -256,7 +273,7 @@ class ChatTargets:
 
     def _showing(self, thread_id: str) -> Node | None:
         root = self._gateway.snapshot()
-        return root if open_thread_id(root) == thread_id else None
+        return root if shown_thread(root) == thread_id else None
 
     def _moved(self, thread_id: str, previous_first: str) -> Node | None:
         root = self._gateway.snapshot()

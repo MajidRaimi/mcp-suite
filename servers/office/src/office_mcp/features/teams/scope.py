@@ -4,7 +4,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from office_mcp.features.teams.header import open_thread_id
+from office_mcp.features.teams.patience import Patience
 from office_mcp.features.teams.rail import TeamsApp, rail_button, selected_app
+from office_mcp.features.teams.ready import await_rail, confirm_enhanced, enhanced_now, renew_tree
 from office_mcp.shared.cleanup import CleanupStack
 from office_mcp.shared.errors import ElementNotFoundError, UiTimeoutError
 from office_mcp.shared.focus import FocusOutcome, ForegroundSession
@@ -18,6 +20,8 @@ RESTORE_ENHANCED = "restore the Teams accessibility mode"
 GIVE_FOCUS_BACK = "give the front back"
 RESTORE_VIEW = "restore the Teams view"
 CLOSE_POPUPS = "close Teams menus"
+NO_RAIL_VIEW = "Teams showed a page before that has no button on the rail; open it again by hand"
+NO_CHAT_BEFORE = "no chat was open before, and Teams now shows one"
 CHAT_PANE_WAIT = 4.0
 
 
@@ -25,6 +29,19 @@ CHAT_PANE_WAIT = 4.0
 class TeamsView:
     app: TeamsApp | None
     thread_id: str | None
+    title: str = ""
+
+    @classmethod
+    def of(cls, root: Node) -> TeamsView:
+        app = selected_app(root)
+        thread_id = open_thread_id(root) if app is TeamsApp.CHAT else None
+        return cls(app=app, thread_id=thread_id, title=root.title)
+
+    def shown_in(self, root: Node) -> bool:
+        current = TeamsView.of(root)
+        if self.app is None:
+            return current.app is None and current.title == self.title
+        return current.app is self.app and current.thread_id == self.thread_id
 
 
 class TeamsScope:
@@ -32,6 +49,7 @@ class TeamsScope:
         self._driver = driver
         self._options = options
         self._session: ForegroundSession | None = None
+        self._renewed_at: int | None = None
         self.cleanup = CleanupStack()
 
     def __enter__(self) -> TeamsScope:
@@ -58,27 +76,30 @@ class TeamsScope:
         return self._session.outcome if self._session is not None else FocusOutcome.NOT_NEEDED
 
     def show_app(self, app: TeamsApp) -> Node:
-        gateway = self._driver.gateway
-        root = gateway.snapshot()
+        root = self._driver.gateway.snapshot()
         if selected_app(root) is app:
             return root
-        button = rail_button(root, app)
-        if button is None:
-            raise ElementNotFoundError(f"the Teams rail has no {app.name.title()} button")
-        gateway.press(button)
-        return self._driver.waiter.require(
-            lambda: self._showing(app),
+        return Patience(self._driver.gateway, self._driver.waiter).reach(
+            lambda current: self._press_rail(current, app),
+            lambda current: current if selected_app(current) is app else None,
             lambda: UiTimeoutError(f"Teams did not switch to {app.name.title()} in time"),
+            root,
         )
 
     def _enter(self) -> None:
-        previous = self._driver.app.set_enhanced(True)
+        driver = self._driver
+        previous = enhanced_now(driver.app)
         self.cleanup.push(RESTORE_ENHANCED, lambda: self._restore_enhanced(previous))
+        confirm_enhanced(driver.app, driver.waiter)
+        renew_tree(driver.app, driver.waiter)
         if self._options.foreground:
             self._start_session()
-        self._driver.gateway.close_popups()
+        root = await_rail(driver.app, driver.gateway, driver.waiter)
+        driver.refuse_unfinished(root)
+        self._renewed_at = driver.presses()
+        view = TeamsView.of(root)
+        driver.gateway.close_popups()
         if self._options.restore_view:
-            view = self._capture()
             self.cleanup.push(RESTORE_VIEW, lambda: self._restore(view))
         self.cleanup.push(CLOSE_POPUPS, self._close_popups)
 
@@ -89,35 +110,48 @@ class TeamsScope:
         self._session = session
         self.cleanup.push(GIVE_FOCUS_BACK, session.__exit__)
 
-    def _capture(self) -> TeamsView:
-        root = self._driver.gateway.snapshot()
-        app = selected_app(root)
-        thread_id = open_thread_id(root) if app is TeamsApp.CHAT else None
-        return TeamsView(app=app, thread_id=thread_id)
+    def _press_rail(self, root: Node, app: TeamsApp) -> None:
+        if selected_app(root) is app:
+            return
+        button = rail_button(root, app)
+        if button is None:
+            raise ElementNotFoundError(f"the Teams rail has no {app.name.title()} button")
+        self._driver.gateway.press(button)
 
     def _restore(self, view: TeamsView) -> None:
-        if view.app is not None:
-            self.show_app(view.app)
+        self._renew_after_presses()
+        if view.shown_in(self._driver.gateway.snapshot()):
+            return
+        if view.app is None:
+            raise ElementNotFoundError(NO_RAIL_VIEW)
+        self.show_app(view.app)
+        if view.app is not TeamsApp.CHAT:
+            return
+        shown = self._shown_thread()
+        if shown == view.thread_id:
+            return
         if view.thread_id is None:
-            return
-        if self._shown_thread() == view.thread_id:
-            return
+            raise ElementNotFoundError(NO_CHAT_BEFORE)
         row = self._driver.opener.find_self(view.thread_id)
         if row is None:
             raise ElementNotFoundError("the chat that was open before is no longer in the list")
-        self._driver.opener.open_row(row)
+        self._driver.opener.show_row(row)
 
     def _shown_thread(self) -> str | None:
         return self._driver.waiter.until(
             lambda: open_thread_id(self._driver.gateway.snapshot()), CHAT_PANE_WAIT
         )
 
+    def _renew_after_presses(self) -> None:
+        presses = self._driver.presses()
+        if presses is None or presses != self._renewed_at:
+            self._driver.renew()
+            self._renewed_at = presses
+
     def _close_popups(self) -> None:
+        if self._driver.presses() is not None:
+            self._renew_after_presses()
         self._driver.gateway.close_popups()
 
-    def _showing(self, app: TeamsApp) -> Node | None:
-        root = self._driver.gateway.snapshot()
-        return root if selected_app(root) is app else None
-
-    def _restore_enhanced(self, previous: bool | None) -> None:
-        self._driver.app.set_enhanced(bool(previous))
+    def _restore_enhanced(self, previous: bool) -> None:
+        self._driver.app.set_enhanced(previous)

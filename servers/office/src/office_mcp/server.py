@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from dataclasses import replace
 
 import uvicorn
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.tools import Tool
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -22,28 +23,37 @@ from office_mcp.shared.settings import TRANSPORTS, Settings, parse_port, parse_t
 STREAMABLE_HTTP_PATH = "/mcp"
 
 
-def server_instructions(container: Container) -> str:
+def server_instructions(container: Container, tools: Set[str]) -> str:
     settings = container.settings
     groups = settings.tool_policy.groups
     block = (
         instructions_block(container.persona, container.owner) if ToolGroup.SEND in groups else ""
     )
-    return text.instructions(container.owner, settings.zone.name, groups, block)
+    return text.instructions(container.owner, settings.zone.name, groups, tools, block)
 
 
-def register(server: MCPServer, spec: ToolSpec) -> None:
-    server.tool(
+def strict_tool(spec: ToolSpec) -> Tool:
+    tool = Tool.from_function(
+        spec.function,
         name=spec.name,
         description=spec.description,
         annotations=annotations_for(spec.effect),
-    )(spec.function)
+    )
+    arguments = tool.fn_metadata.arg_model
+    arguments.model_config["extra"] = "forbid"
+    arguments.model_rebuild(force=True)
+    tool.parameters = arguments.model_json_schema(by_alias=True)
+    return tool
 
 
 def create_server(container: Container) -> MCPServer:
     specs = exposed_specs(container)
-    server = MCPServer("office", instructions=server_instructions(container))
-    for spec in specs:
-        register(server, spec)
+    names = frozenset(spec.name for spec in specs)
+    server = MCPServer(
+        "office",
+        instructions=server_instructions(container, names),
+        tools=[strict_tool(spec) for spec in specs],
+    )
     server.custom_route("/health", methods=["GET"], include_in_schema=False)(health)
     return server
 

@@ -9,6 +9,7 @@ from office_mcp.shared.drafts import Channel, Review
 from office_mcp.shared.focus import FocusOutcome
 
 UNCONFIRMED_NOTE = "it may have been sent; check Sent Items or the chat before retrying"
+UNCONFIRMED_CHANGE_NOTE = "it may have been changed; do not repeat this before checking"
 
 
 @dataclass(frozen=True)
@@ -57,10 +58,14 @@ class SendStatus(StrEnum):
     SENT = "sent"
     SUBMITTED = "submitted"
     UNCONFIRMED = "unconfirmed"
+    NOT_SENT = "not_sent"
     DRY_RUN = "dry_run"
+    SCHEDULED = "scheduled"
 
 
-OK_STATUSES = frozenset({SendStatus.SENT, SendStatus.SUBMITTED, SendStatus.DRY_RUN})
+OK_STATUSES = frozenset(
+    {SendStatus.SENT, SendStatus.SUBMITTED, SendStatus.DRY_RUN, SendStatus.SCHEDULED}
+)
 
 
 @dataclass(frozen=True)
@@ -75,6 +80,7 @@ class SendResult:
     focus: FocusOutcome
     notes: tuple[str, ...] = ()
     extra: Mapping[str, Any] = field(default_factory=dict)
+    scheduled_for: str = ""
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -93,10 +99,46 @@ class SendResult:
             },
             "focus_restored": self.focus.value,
             "notes": list(self._notes()),
+            **({"scheduled_for": self.scheduled_for} if self.scheduled_for else {}),
             **self.extra,
         }
 
     def _notes(self) -> tuple[str, ...]:
         if self.status is SendStatus.UNCONFIRMED and UNCONFIRMED_NOTE not in self.notes:
             return (*self.notes, UNCONFIRMED_NOTE)
+        return self.notes
+
+
+class ChangeStatus(StrEnum):
+    CHANGED = "changed"
+    UNCHANGED = "unchanged"
+    UNCONFIRMED = "unconfirmed"
+    DRY_RUN = "dry_run"
+
+
+@dataclass(frozen=True)
+class ChangeResult:
+    action: str
+    target: str
+    before: Mapping[str, object] | None
+    after: Mapping[str, object] | None
+    status: ChangeStatus
+    notes: tuple[str, ...]
+    focus: FocusOutcome
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "ok": self.status is not ChangeStatus.UNCONFIRMED,
+            "status": self.status.value,
+            "action": self.action,
+            "target": self.target,
+            "before": None if self.before is None else dict(self.before),
+            "after": None if self.after is None else dict(self.after),
+            "focus_restored": self.focus.value,
+            "notes": list(self._notes()),
+        }
+
+    def _notes(self) -> tuple[str, ...]:
+        if self.status is ChangeStatus.UNCONFIRMED and UNCONFIRMED_CHANGE_NOTE not in self.notes:
+            return (*self.notes, UNCONFIRMED_CHANGE_NOTE)
         return self.notes

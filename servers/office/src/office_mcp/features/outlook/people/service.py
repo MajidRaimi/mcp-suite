@@ -14,7 +14,7 @@ from office_mcp.features.outlook.people.parse import (
     typed_rows,
     unique_contacts,
 )
-from office_mcp.features.outlook.suggestions import await_suggestions, close_suggestions
+from office_mcp.features.outlook.suggestions import close_suggestions
 from office_mcp.shared.ax import AxApp
 from office_mcp.shared.errors import ElementNotFoundError
 from office_mcp.shared.events import InputEvents
@@ -66,9 +66,8 @@ class AxSuggestions:
         field = self._field()
         if field is None:
             return
+        close_suggestions(self._app, self._events, self._waiter, self._window())
         self._app.set_attribute(field, "AXValue", "")
-        await_suggestions(self._app, self._waiter)
-        close_suggestions(self._app, self._events, self._waiter)
 
     def _field(self) -> object | None:
         return search_field(self._app, self._window())

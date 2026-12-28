@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from office_mcp.features.outlook.view import ViewState, capture_view, restore_view
+from office_mcp.features.outlook.baseline import reach_mail_baseline
+from office_mcp.features.outlook.view import ViewState, capture_view, other_module, restore_view
 from office_mcp.shared.cleanup import CleanupStack
+from office_mcp.shared.errors import CleanupError, error_text
 from office_mcp.shared.focus import FocusOutcome, ForegroundSession
 from office_mcp.shared.scope import ScopeOptions
 
@@ -28,9 +31,11 @@ class OutlookScope:
     def __enter__(self) -> OutlookScope:
         self.cleanup.__enter__()
         try:
-            self._driver.health()
+            self._driver.notices.add(self._driver.health())
+            module = other_module(self._driver.gateway) if self._options.restore_view else None
+            self._driver.notices.add(reach_mail_baseline(self._driver.gateway))
             if self._options.restore_view:
-                self._state = capture_view(self._driver.gateway)
+                self._state = replace(capture_view(self._driver.gateway), other_module=module)
                 self.cleanup.push(RESTORE_VIEW, self._restore_once)
             if self._options.foreground:
                 self._start_session()
@@ -45,6 +50,8 @@ class OutlookScope:
         error = exc[1] if len(exc) > 1 and isinstance(exc[1], BaseException) else None
         try:
             self.cleanup.__exit__(type(error) if error is not None else None, error, None)
+        except CleanupError as failure:
+            self._driver.notices.add((error_text(failure),))
         finally:
             self._unbind()
 
@@ -77,4 +84,5 @@ class OutlookScope:
             self._restore(state)
 
     def _restore(self, state: ViewState) -> None:
-        self.view_notes = restore_view(self._driver.gateway, state, self._driver.waiter)
+        driver = self._driver
+        self.view_notes = restore_view(driver.gateway, state, driver.waiter, self.ensure_front)

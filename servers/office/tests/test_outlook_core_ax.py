@@ -275,22 +275,73 @@ def drop_window(current: OutlookScreen, popup: FakeElement) -> None:
     popup.remove()
 
 
-def test_search_suggestions_are_closed_with_escape_only_when_shown() -> None:
+def message_table(current: OutlookScreen) -> FakeElement:
+    table = current.rows[0].parent
+    assert table is not None
+    return table
+
+
+def hold_search_focus(current: OutlookScreen) -> None:
+    message_table(current).on_set["AXFocused"] = lambda _value: None
+    current.rig.root.attributes["AXFocusedUIElement"] = current.field
+
+
+def test_search_suggestions_close_without_a_key_when_the_message_list_takes_the_focus() -> None:
     current = screen()
 
     assert current.outlook.close_search_suggestions() == 0
+    popup = add_suggestions_window(current)
+    message_table(current).on_set["AXFocused"] = lambda _value: drop_window(current, popup)
+
+    assert current.outlook.close_search_suggestions() == 1
     assert current.events.shortcuts() == []
 
+
+def test_search_suggestions_get_no_key_while_another_field_has_the_focus() -> None:
+    current = screen()
+    add_suggestions_window(current)
+    message_table(current).on_set["AXFocused"] = lambda _value: None
+    current.rig.root.attributes["AXFocusedUIElement"] = element(
+        "AXTextArea", AXDescription="Message Body"
+    )
+
+    with pytest.raises(CleanupError, match="suggestions"):
+        current.outlook.close_search_suggestions()
+
+    assert current.events.shortcuts() == []
+
+
+def test_search_suggestions_are_closed_with_escape_when_the_search_keeps_the_focus() -> None:
+    current = screen()
     popup = add_suggestions_window(current)
+    hold_search_focus(current)
     current.events.on_press = lambda _pid, _shortcut: drop_window(current, popup)
 
     assert current.outlook.close_search_suggestions() == 1
     assert current.events.shortcuts() == [Shortcut(Key.ESCAPE)]
 
 
+def test_suggestions_that_open_late_over_a_focused_list_are_closed_from_the_search_field() -> None:
+    current = screen()
+    popup = add_suggestions_window(current)
+    table = message_table(current)
+    app_attributes = current.rig.root.attributes
+    app_attributes["AXFocusedUIElement"] = table
+    current.field.on_set["AXFocused"] = lambda _value: app_attributes.update(
+        AXFocusedUIElement=current.field
+    )
+    current.events.on_press = lambda _pid, _shortcut: drop_window(current, popup)
+
+    assert current.outlook.close_search_suggestions() == 1
+
+    assert current.events.shortcuts() == [Shortcut(Key.ESCAPE)]
+    assert current.rig.backend.sets_of("AXFocused") == [True, True, True]
+
+
 def test_search_suggestions_that_stay_open_raise_after_two_tries() -> None:
     current = screen()
     add_suggestions_window(current)
+    hold_search_focus(current)
 
     with pytest.raises(CleanupError, match="suggestions"):
         current.outlook.close_search_suggestions()
@@ -397,4 +448,20 @@ def test_collapse_focuses_the_message_list_and_presses_left() -> None:
     focused = current.rig.backend.sets[-1]
     assert focused[0].attributes.get("AXRole") == "AXTable"
     assert focused[1:] == ("AXFocused", True)
+    assert current.events.shortcuts() == [Shortcut(Key.LEFT)]
+
+
+def test_the_list_takes_the_keyboard_when_a_reminder_window_has_it() -> None:
+    current = screen()
+    current.main.attributes["AXMain"] = False
+    table = current.rows[0].parent
+    assert table is not None
+
+    def focus(value: object) -> None:
+        table.attributes["AXFocused"] = value is True and current.main.attributes["AXMain"] is True
+
+    table.on_set["AXFocused"] = focus
+
+    current.outlook.collapse_selected()
+
     assert current.events.shortcuts() == [Shortcut(Key.LEFT)]

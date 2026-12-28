@@ -20,6 +20,8 @@ class Effect(StrEnum):
     SOFT_DELETES = "soft_deletes"
     WRITES_LOCAL = "writes_local"
     SENDS = "sends"
+    CANCELS = "cancels"
+    CHANGES_SETTINGS = "changes_settings"
 
 
 class Stability(StrEnum):
@@ -52,7 +54,10 @@ class ToolPolicy:
             return False
         if spec.stability is Stability.STABLE:
             return True
-        return self.all_experimental or spec.name in self.experimental
+        return self.opted_in(spec.name)
+
+    def opted_in(self, name: str) -> bool:
+        return self.all_experimental or name in self.experimental
 
 
 @dataclass(frozen=True)
@@ -76,6 +81,10 @@ EFFECT_HINTS: dict[Effect, Hints] = {
         read_only=False, destructive=False, idempotent=False, open_world=False
     ),
     Effect.SENDS: Hints(read_only=False, destructive=False, idempotent=False, open_world=True),
+    Effect.CANCELS: Hints(read_only=False, destructive=True, idempotent=False, open_world=True),
+    Effect.CHANGES_SETTINGS: Hints(
+        read_only=False, destructive=False, idempotent=True, open_world=False
+    ),
 }
 
 

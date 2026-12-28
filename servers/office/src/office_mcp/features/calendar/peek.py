@@ -14,6 +14,7 @@ GROUP_ROLES = frozenset({"AXGroup", "AXList", "AXSection"})
 BUTTON_ROLES = frozenset({"AXButton", "AXMenuButton", "AXPopUpButton"})
 ORGANIZER_CARD_PREFIX = "Opens card for "
 INVITED_MARK = "invited you"
+OWN_EVENT_MARK = "you're the organizer"
 RESPOND_FORM = "respond form"
 EMAIL_ORGANIZER = "email organizer"
 MESSAGE_AREA = "add a message"
@@ -39,6 +40,9 @@ COUNT_PATTERN = re.compile(
     r"no response|not responded)\s+(?P<count>\d+)",
     re.IGNORECASE,
 )
+ACCEPTED_SHARE = re.compile(r"(?P<accepted>\d+)\s+of\s+(?P<invited>\d+)\s+accepted", re.IGNORECASE)
+CURLY_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'"})
+WHEN_LINE = re.compile(r"\d{1,2}:\d{2}|\d{1,2}/\d{1,2}/\d{4}|\ball day\b", re.IGNORECASE)
 COUNT_FIELDS: dict[str, str] = {
     "accepted": "accepted",
     "tentatively accepted": "tentative",
@@ -56,15 +60,15 @@ def is_callout(node: Node) -> bool:
 
 
 def find_peek(root: Node) -> Node | None:
-    callout = root.find(is_callout)
-    if callout is not None:
-        return callout
-    return root.find(
-        lambda node: (
-            (node.subrole == DIALOG or node.role == DIALOG)
-            and node.find(lambda child: normalize(child.label()) == VIEW_EVENT) is not None
-        )
-    )
+    return root.find(lambda node: is_card(node) and view_button(node) is not None)
+
+
+def is_card(node: Node) -> bool:
+    return is_callout(node) or DIALOG in (node.subrole, node.role)
+
+
+def view_button(card: Node) -> Node | None:
+    return card.find(lambda node: normalize(node.label()) == VIEW_EVENT)
 
 
 def statics(node: Node) -> list[str]:
@@ -80,12 +84,30 @@ def section_lines(peek: Node, name: str) -> list[str]:
     found = section(peek, name)
     if found is None:
         return []
-    return [line for line in statics(found) if normalize(line) != normalize(name)]
+    kept = {normalize(name), VIEW_EVENT}
+    return [line for line in texts(found) if normalize(line) not in kept]
+
+
+def texts(node: Node) -> list[str]:
+    if node.role == STATIC_TEXT:
+        return [clean(node.value)] if node.value.strip() else []
+    inner = [line for child in node.children for line in texts(child)]
+    if inner or node.role not in BUTTON_ROLES:
+        return inner
+    label = clean(node.label())
+    return [label] if label else []
+
+
+def subject_line(peek: Node) -> str:
+    title = section(peek, "Title")
+    lines = section_lines(peek, "Title")
+    full = clean(title.help) if title is not None else ""
+    return full or (lines[0] if lines else "")
 
 
 def time_lines(peek: Node) -> tuple[str, str | None]:
     lines = section_lines(peek, "Time")
-    timed = [line for line in lines if re.search(r"\d{1,2}:\d{2}", line)]
+    timed = [line for line in lines if WHEN_LINE.search(line)]
     others = [line for line in lines if line not in timed]
     return (timed[0] if timed else ""), (" ".join(others) or None)
 
@@ -102,7 +124,18 @@ def invited_text(peek: Node) -> str:
     return next((line for line in statics(peek) if INVITED_MARK in line.casefold()), "")
 
 
+def spoken(peek: Node) -> str:
+    return clean(" ".join(statics(peek))).translate(CURLY_QUOTES)
+
+
+def is_own_event(peek: Node) -> bool:
+    return OWN_EVENT_MARK in spoken(peek).casefold()
+
+
 def responses(peek: Node) -> Responses:
+    share = ACCEPTED_SHARE.search(spoken(peek))
+    if share is not None:
+        return Responses(accepted=int(share["accepted"]), invited=int(share["invited"]))
     counts: dict[str, int] = {}
     for line in statics(peek):
         for match in COUNT_PATTERN.finditer(line):
@@ -133,11 +166,16 @@ def email_checkbox(peek: Node) -> Node | None:
 
 
 def message_area(peek: Node) -> Node | None:
-    return peek.find(
-        lambda node: (
-            node.role in ("AXTextArea", "AXTextField")
-            and normalize(node.label()).startswith(MESSAGE_AREA)
-        )
+    boxes = [node for node in peek.walk() if node.role in ("AXTextArea", "AXTextField")]
+    named = [node for node in boxes if normalize(node.label()).startswith(MESSAGE_AREA)]
+    unnamed = [node for node in boxes if not (node.title or node.description)]
+    return next(iter([*named, *unnamed]), None)
+
+
+def response_button(peek: Node, name: str) -> Node | None:
+    wanted = normalize(name)
+    return by_dom_id(peek, name) or peek.find(
+        lambda node: node.role == "AXButton" and normalize(node.label()) == wanted
     )
 
 
@@ -152,6 +190,8 @@ def checkbox_state(node: Node) -> bool | None:
 
 
 def my_response(peek: Node) -> MyResponse:
+    if is_own_event(peek):
+        return MyResponse.ORGANIZER
     for node in peek.walk():
         state = labelled_state(node)
         if state is not None:
@@ -160,8 +200,8 @@ def my_response(peek: Node) -> MyResponse:
     if pressed is not None:
         return pressed
     if respond_form(peek) is None:
-        return MyResponse.UNKNOWN if invited_text(peek) else MyResponse.ORGANIZER
-    accept = by_dom_id(peek, ACCEPT_ID)
+        return MyResponse.UNKNOWN
+    accept = response_button(peek, ACCEPT_ID)
     if accept is not None and normalize(accept.label()) == "accept":
         return MyResponse.NOT_RESPONDED
     return MyResponse.UNKNOWN
@@ -176,7 +216,7 @@ def labelled_state(node: Node) -> MyResponse | None:
 
 def pressed_response(peek: Node) -> MyResponse | None:
     for dom_id, state in ((ACCEPT_ID, MyResponse.ACCEPTED), (DECLINE_ID, MyResponse.DECLINED)):
-        node = by_dom_id(peek, dom_id)
+        node = response_button(peek, dom_id)
         if node is not None and node.value == CHECKED:
             return state
     return None
@@ -192,9 +232,8 @@ def series_prompt(root: Node) -> Node | None:
 
 def parse_peek(peek: Node) -> Peek:
     time_text, recurrence = time_lines(peek)
-    title_lines = [line for line in section_lines(peek, "Title") if normalize(line) != VIEW_EVENT]
     return Peek(
-        subject=title_lines[0] if title_lines else "",
+        subject=subject_line(peek),
         time_text=time_text,
         recurrence=recurrence,
         location=" ".join(section_lines(peek, "Location")),

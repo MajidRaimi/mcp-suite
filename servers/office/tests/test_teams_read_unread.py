@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fakes.drivers import fake_runtime, teams_rig
 from fakes.p6_chats import (
+    ALICE,
     MARK_UNREAD_ITEM,
     NEWEST_THEIRS_ID,
     OMAR,
@@ -26,7 +27,7 @@ def test_keep_unread_marks_the_newest_message_from_others_unread() -> None:
 
     assert result.restored_unread is True
     assert result.notes == ()
-    assert gateway.pressed == [OMAR, MARK_UNREAD_ITEM]
+    assert gateway.pressed == [OMAR, MARK_UNREAD_ITEM, ALICE]
     assert desk.omar_unread is True
     assert [message.text for message in result.conversation.messages] == [
         "draft sent",
@@ -34,7 +35,7 @@ def test_keep_unread_marks_the_newest_message_from_others_unread() -> None:
         "one question",
     ]
     record = result.to_record()
-    assert set(record) == {"chat", "loaded", "returned", "messages", "restored_unread", "notes"}
+    assert record["truncated"] is False
     assert record["chat"]["thread_id"] == OMAR
 
 
@@ -45,7 +46,7 @@ def test_without_keep_unread_the_chat_stays_read() -> None:
     result = reading(gateway).read("omar", 2, 0, keep_unread=False)
 
     assert result.restored_unread is False
-    assert gateway.pressed == [OMAR]
+    assert gateway.pressed == [OMAR, ALICE]
     assert desk.omar_unread is False
     assert result.to_record()["returned"] == 2
     assert result.to_record()["notes"] == []
@@ -59,7 +60,7 @@ def test_a_chat_that_was_already_read_needs_no_restore() -> None:
 
     assert result.restored_unread is False
     assert result.notes == ()
-    assert gateway.pressed == [OMAR]
+    assert gateway.pressed == [OMAR, ALICE]
 
 
 def test_missing_menu_item_returns_a_note_instead_of_failing() -> None:
@@ -85,7 +86,7 @@ def test_unverified_restore_returns_a_note() -> None:
     result = reading(gateway).read("omar", 30, 0, keep_unread=True)
 
     assert result.restored_unread is False
-    assert gateway.pressed == [OMAR, MARK_UNREAD_ITEM]
+    assert gateway.pressed == [OMAR, MARK_UNREAD_ITEM, ALICE]
     assert "does not show the chat as unread" in result.notes[0]
 
 
@@ -97,4 +98,4 @@ def test_chat_with_only_own_messages_cannot_be_restored() -> None:
 
     assert result.restored_unread is False
     assert "none from others" in result.notes[0]
-    assert gateway.pressed == [OMAR]
+    assert gateway.pressed == [OMAR, ALICE]

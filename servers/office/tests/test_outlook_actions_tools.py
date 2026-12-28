@@ -39,6 +39,8 @@ def test_specs_cover_tools_twelve_to_sixteen() -> None:
         "outlook_move",
         "outlook_mark",
         "outlook_flag",
+        "outlook_snooze",
+        "outlook_folder_set",
     ]
     assert {spec.group for spec in specs.values()} == {ToolGroup.ORGANIZE}
     assert specs["outlook_delete"].effect is Effect.SOFT_DELETES
@@ -46,12 +48,13 @@ def test_specs_cover_tools_twelve_to_sixteen() -> None:
     assert specs["outlook_archive"].effect is Effect.ORGANIZES
 
 
-def test_every_organize_tool_is_stable_after_the_live_run() -> None:
+def test_only_the_new_tools_are_experimental() -> None:
     specs = tools_for(actions_rig({})).specs()
 
     for spec in specs:
-        assert spec.stability is Stability.STABLE
-        assert not spec.description.startswith(EXPERIMENTAL_PREFIX)
+        experimental = spec.name in {"outlook_snooze", "outlook_folder_set"}
+        assert (spec.stability is Stability.EXPERIMENTAL) is experimental
+        assert spec.description.startswith(EXPERIMENTAL_PREFIX) is experimental
 
 
 def test_descriptions_name_the_owner_and_carry_no_dashes() -> None:

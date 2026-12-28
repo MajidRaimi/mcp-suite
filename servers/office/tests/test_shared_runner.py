@@ -10,7 +10,7 @@ from fakes.lock import MemoryUiLock
 from mcp.server.mcpserver.exceptions import ToolError
 
 from office_mcp.shared.errors import ElementNotFoundError
-from office_mcp.shared.runner import Deadline, Lazy, ProcessUiLock, Runner
+from office_mcp.shared.runner import CLIENT_TIMEOUT, Deadline, Lazy, ProcessUiLock, Runner
 
 
 def runner(lock: MemoryUiLock, clock: FakeClock) -> Runner:
@@ -24,8 +24,31 @@ def test_read_runs_work_with_a_deadline_that_starts_after_the_lock() -> None:
     deadline = runner(lock, clock).read(lambda d: d, budget=120.0)
 
     assert deadline.expires_at == pytest.approx(125.0)
-    assert lock.timeouts == [20.0]
     assert lock.released == 1
+
+
+def test_reads_wait_longer_for_the_lock_than_writes_and_both_stay_under_the_client_limit() -> None:
+    clock = FakeClock()
+    lock = MemoryUiLock(clock)
+    current = runner(lock, clock)
+
+    current.read(lambda d: d)
+    current.write(lambda d: d)
+
+    assert lock.timeouts == [90.0, 20.0]
+    assert max(lock.timeouts) < CLIENT_TIMEOUT
+
+
+@pytest.mark.parametrize(("waited", "budget"), [(0.0, 110.0), (60.0, 50.0), (89.0, 21.0)])
+def test_a_read_that_waited_gets_only_the_time_the_client_still_gives(
+    waited: float, budget: float
+) -> None:
+    clock = FakeClock()
+
+    deadline = runner(MemoryUiLock(clock, wait=waited), clock).read(lambda d: d)
+
+    assert deadline.remaining() == pytest.approx(budget)
+    assert waited + budget <= CLIENT_TIMEOUT
 
 
 def test_lock_timeout_raises_busy_tool_error() -> None:

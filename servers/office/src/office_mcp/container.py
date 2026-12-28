@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
+from office_mcp.features.calendar.compose.factory import CalendarCompose, build_calendar_compose
+from office_mcp.features.calendar.compose.tools import CalendarComposeTools
 from office_mcp.features.calendar.factory import build_calendar
+from office_mcp.features.calendar.forms import refuse_typed_work
 from office_mcp.features.calendar.service import CalendarService
 from office_mcp.features.calendar.tools import CalendarTools
 from office_mcp.features.outlook.actions.factory import build_actions
@@ -13,11 +17,19 @@ from office_mcp.features.outlook.actions.tools import ActionsTools
 from office_mcp.features.outlook.compose.factory import build_compose
 from office_mcp.features.outlook.compose.service import ComposeService
 from office_mcp.features.outlook.compose.tools import ComposeTools
+from office_mcp.features.outlook.drafts.factory import Drafts, build_drafts
+from office_mcp.features.outlook.drafts.tools import DraftTools
 from office_mcp.features.outlook.driver import OutlookDriver, build_outlook_driver
 from office_mcp.features.outlook.mail.factory import build_mail
 from office_mcp.features.outlook.mail.service import MailService
 from office_mcp.features.outlook.mail.tools import MailTools
+from office_mcp.features.outlook.owner_address import owner_address
 from office_mcp.features.outlook.rows import RefRegistry
+from office_mcp.features.outlook.settings.factory import OutlookSettings, build_outlook_settings
+from office_mcp.features.outlook.settings.tools import OutlookSettingsTools
+from office_mcp.features.people.factory import build_people
+from office_mcp.features.people.service import PeopleService
+from office_mcp.features.people.tools import PeopleTools
 from office_mcp.features.persona.factory import build_persona, build_persona_guard
 from office_mcp.features.persona.guard import PersonaGuard
 from office_mcp.features.persona.render import send_rules_text
@@ -55,7 +67,11 @@ class Container:
     mail: Lazy[MailService]
     actions: Lazy[ActionsService]
     compose: Lazy[ComposeService]
+    drafts: Lazy[Drafts]
+    outlook_settings: Lazy[OutlookSettings]
     calendar: Lazy[CalendarService]
+    calendar_compose: Lazy[CalendarCompose]
+    people: Lazy[PeopleService]
     teams_reading: Lazy[TeamsReadingService]
     teams_writing: Lazy[TeamsWritingService]
 
@@ -65,14 +81,32 @@ def build_runner(settings: Settings) -> Runner:
     return Runner(lock, time.monotonic, settings.lock_timeout, settings.stale_after)
 
 
+def build_guarded_runtime(settings: Settings, outlook: Callable[[], OutlookDriver]) -> Runtime:
+    runtime = build_runtime(settings)
+    runtime.recipients.bind_own_address(
+        lambda: owner_address(settings.owner_email, outlook().gateway)()
+    )
+    return runtime
+
+
+def build_mail_with_drafts(
+    runtime: Runtime, outlook: OutlookDriver, drafts: Lazy[Drafts]
+) -> MailService:
+    mail = build_mail(runtime, outlook)
+    mail.bind_drafts(lambda: drafts.get().reader)
+    return mail
+
+
 def build_container(settings: Settings) -> Container:
-    runtime = Lazy(lambda: build_runtime(settings))
     registry = RefRegistry()
+    runtime = Lazy(lambda: build_guarded_runtime(settings, lambda: outlook.get()))
     outlook = Lazy(lambda: build_outlook_driver(runtime.get(), registry))
-    teams = Lazy(lambda: build_teams_driver(runtime.get()))
+    teams = Lazy(lambda: build_teams_driver(runtime.get(), refuse_typed_work))
     persona = build_persona(settings)
     persona_guard = build_persona_guard(persona)
-    mail = Lazy(lambda: build_mail(runtime.get(), outlook.get()))
+    drafts: Lazy[Drafts] = Lazy(lambda: build_drafts(compose.get(), outlook.get().gateway))
+    mail = Lazy(lambda: build_mail_with_drafts(runtime.get(), outlook.get(), drafts))
+    compose = Lazy(lambda: build_compose(runtime.get(), outlook.get(), mail.get(), persona_guard))
     return Container(
         settings=settings,
         owner=Owner(settings.owner_name, settings.owner_email),
@@ -85,10 +119,21 @@ def build_container(settings: Settings) -> Container:
         persona_guard=persona_guard,
         mail=mail,
         actions=Lazy(lambda: build_actions(runtime.get(), outlook.get())),
-        compose=Lazy(
-            lambda: build_compose(runtime.get(), outlook.get(), mail.get(), persona_guard)
+        compose=compose,
+        drafts=drafts,
+        outlook_settings=Lazy(
+            lambda: build_outlook_settings(
+                runtime.get(),
+                outlook.get(),
+                persona_guard,
+                owner_address(settings.owner_email, outlook.get().gateway),
+            )
         ),
         calendar=Lazy(lambda: build_calendar(runtime.get(), teams.get(), persona_guard)),
+        calendar_compose=Lazy(
+            lambda: build_calendar_compose(runtime.get(), teams.get(), persona_guard)
+        ),
+        people=Lazy(lambda: build_people(runtime.get(), outlook.get())),
         teams_reading=Lazy(lambda: build_teams_reading(runtime.get(), teams.get())),
         teams_writing=Lazy(lambda: build_teams_writing(runtime.get(), teams.get(), persona_guard)),
     )
@@ -104,7 +149,17 @@ def all_specs(container: Container) -> list[ToolSpec]:
         *MailTools(runner, container.mail, owner, container.settings).specs(),
         *ActionsTools(runner, container.actions, owner).specs(),
         *ComposeTools(runner, container.compose, owner, rules).specs(),
+        *DraftTools(runner, container.drafts, owner, rules).specs(),
+        *OutlookSettingsTools(runner, container.outlook_settings, owner).specs(),
+        *PeopleTools(runner, container.people, owner).specs(),
         *CalendarTools(runner, container.calendar, owner, rules).specs(),
+        *CalendarComposeTools(
+            runner,
+            container.calendar_compose,
+            owner,
+            rules,
+            container.settings.tool_policy.opted_in("calendar_create"),
+        ).specs(),
         *TeamsReadingTools(runner, container.teams_reading, owner).specs(),
         *TeamsWritingTools(runner, container.teams_writing, owner, rules).specs(),
     ]

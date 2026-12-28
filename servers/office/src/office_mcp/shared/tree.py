@@ -2,8 +2,27 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from office_mcp.shared.ax import AxApp, as_sequence
+
+
+@dataclass(frozen=True, eq=False)
+class Trail:
+    element: object
+    above: Trail | None = None
+
+    def holds(self, app: AxApp, element: object) -> bool:
+        step: Trail | None = self
+        while step is not None:
+            if app.same(element, step.element):
+                return True
+            step = step.above
+        return False
+
+
+def children_off_trail(app: AxApp, children: object, trail: Trail) -> list[object]:
+    return [child for child in as_sequence(children) if not trail.holds(app, child)]
 
 
 def find(
@@ -26,16 +45,16 @@ def find_all(
     limit: int = 500,
 ) -> list[object]:
     found: list[object] = []
-    queue: deque[tuple[object, int]] = deque([(root, 0)])
+    queue: deque[tuple[Trail, int]] = deque([(Trail(root), 0)])
     while queue and len(found) < limit:
-        element, depth = queue.popleft()
+        trail, depth = queue.popleft()
+        element = trail.element
         if matches(element):
             found.append(element)
         if depth >= max_depth or (prune is not None and prune(element)):
             continue
-        for child in as_sequence(app.attribute(element, "AXChildren")):
-            if not app.same(child, element):
-                queue.append((child, depth + 1))
+        children = children_off_trail(app, app.attribute(element, "AXChildren"), trail)
+        queue.extend((Trail(child, trail), depth + 1) for child in children)
     return found
 
 

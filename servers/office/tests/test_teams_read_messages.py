@@ -39,6 +39,16 @@ def test_quote_is_parsed_and_reply_text_kept_apart() -> None:
     }
 
 
+def test_end_quote_mark_is_not_part_of_the_quoted_text() -> None:
+    title = f"{QUOTE_TITLE}, End quote"
+    content = quoted_content(QUOTED, title, QUOTE_PIECES, "yes, at 3", title=f"{title} yes, at 3")
+
+    found = only(parsed(*message_with_content(QUOTED, "Omar Haddad", content)))
+
+    assert found.quote == Quote("Jane Doe", "9/21/2026 2:13 PM", "can we meet on Project Atlas?")
+    assert found.text == "yes, at 3"
+
+
 def test_reply_text_is_cut_from_a_content_title_that_holds_the_quote() -> None:
     content = quoted_content(
         QUOTED, QUOTE_TITLE, QUOTE_PIECES, "yes, at 3", title=f"{QUOTE_TITLE} yes, at 3"
@@ -142,3 +152,17 @@ def test_message_body_finds_the_body_by_id() -> None:
 
     assert body is not None and body.dom_id == f"message-body-{PLAIN}"
     assert message_body(root, "missing") is None
+
+
+def test_the_word_link_that_teams_puts_before_a_link_is_not_part_of_the_text() -> None:
+    address = "https://example.com/a?b=1&c=2"
+    link = Node(role="AXLink", title=f"Link {address}", children=(static(address),))
+    line = Node(role="AXGroup", children=(static("Link to the plan "), link))
+    shown = f"Link to the plan Link {address}"
+    content = Node(
+        role="AXGroup", title=shown, dom_id=f"content-{PLAIN}", description=shown, children=(line,)
+    )
+
+    found = only(parsed(*message_with_content(PLAIN, "Omar Haddad", content)))
+
+    assert found.text == f"Link to the plan {address}"

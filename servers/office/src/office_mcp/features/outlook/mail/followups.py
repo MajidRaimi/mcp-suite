@@ -42,16 +42,29 @@ def subject_key(subject: str) -> str:
     return normalize(REPLY_PREFIXES.sub("", subject.strip()))
 
 
-def reply_stamps(
-    inbox: Sequence[Summary], owner_email: str | None
-) -> dict[str, list[tuple[str, int]]]:
-    stamps: dict[str, list[tuple[str, int]]] = {}
-    for summary in inbox:
-        if summary.date is None or is_from_owner(summary, owner_email):
+def title_parts(title: str) -> tuple[str, ...]:
+    return tuple(subject_key(part) for part in title.split(TITLE_SEPARATOR))
+
+
+def answers(reply: tuple[str, ...], sent: tuple[str, ...]) -> bool:
+    longest = min(1, len(sent) - 1)
+    for start in range(longest, len(sent)):
+        subject = sent[start:]
+        if reply[-len(subject) :] != subject:
             continue
-        key = subject_key(split_title(summary.title)[1])
-        stamps.setdefault(key, []).append(recency(summary))
-    return stamps
+        if start == longest or set(sent[:start]) & set(reply[: -len(subject)]):
+            return True
+    return False
+
+
+def received(
+    inbox: Sequence[Summary], owner_email: str | None
+) -> list[tuple[tuple[str, ...], tuple[str, int]]]:
+    return [
+        (title_parts(summary.title), recency(summary))
+        for summary in inbox
+        if summary.date is not None and not is_from_owner(summary, owner_email)
+    ]
 
 
 def follow_ups(
@@ -62,7 +75,7 @@ def follow_ups(
     min_days: int,
     max_days: int,
 ) -> list[FollowUp]:
-    replies = reply_stamps(inbox, owner_email)
+    replies = received(inbox, owner_email)
     seen: set[str] = set()
     waiting: list[FollowUp] = []
     for summary in sorted(sent, key=recency, reverse=True):
@@ -72,7 +85,10 @@ def follow_ups(
             continue
         seen.add(key)
         days = (today - date.fromisoformat(summary.date)).days
-        answered = any(stamp > recency(summary) for stamp in replies.get(key, []))
+        parts = title_parts(summary.title)
+        answered = any(
+            stamp > recency(summary) and answers(reply, parts) for reply, stamp in replies
+        )
         if answered or not min_days <= days <= max_days:
             continue
         waiting.append(FollowUp(summary.key, subject, summary.date, to_preview, days))

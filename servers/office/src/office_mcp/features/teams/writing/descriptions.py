@@ -31,6 +31,16 @@ RESULT_NOTE = (
     "Returns `status` sent with `message_ref` set to the new message id once the message "
     "shows in the chat, or unconfirmed when it could not be seen in time."
 )
+ADDRESS_NOTE = (
+    "`chat` can also be the exact email address of one person in the owner's organisation. The "
+    "address is looked up in Teams and must match the address on that person's profile card, "
+    "otherwise nothing is sent. The one to one chat with that person is reused when there is "
+    "one; if not, the message starts it. Groups, several matches and people outside the "
+    "organisation are refused; the owner's own address means the chat with yourself. With "
+    "OFFICE_MCP_SEND_ONLY_TO set, both the address and the resolved chat (teams:<thread id>) "
+    "must be listed. The result then adds `recipient` and `new_message`, which is true when it "
+    "was written from Teams' new message form."
+)
 MESSAGE_ID_NOTE = "`message_id` is a message `id` from teams_read."
 
 
@@ -45,9 +55,10 @@ def send_rules(rules: str) -> str:
 
 def teams_send(owner: Owner, rules: str) -> str:
     return sentences(
-        f"Send a message as {owner.label} in an existing Teams chat. It goes out at once; "
-        "there is no draft step.",
+        f"Send a message as {owner.label} in a Teams chat. It goes out at once; there is no "
+        "draft step.",
         TEAMS_TARGET_NOTE,
+        ADDRESS_NOTE,
         ALLOWLIST_NOTE,
         GROUP_NOTE,
         TEXT_NOTE,
@@ -102,7 +113,8 @@ def teams_delete_message(owner: Owner) -> str:
         TEAMS_TARGET_NOTE,
         ALLOWLIST_NOTE,
         "Uses Delete from the message menu and confirms Teams' prompt if one appears; the "
-        "result says whether the message disappeared or shows as deleted.",
+        "result says whether the message disappeared or shows as deleted. `dry_run=true` finds "
+        "the message, checks that it can be deleted and deletes nothing.",
         OPENS_CHAT,
         FOREGROUND_NOTE,
     )

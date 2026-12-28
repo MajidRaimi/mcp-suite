@@ -1,6 +1,6 @@
 # Persona
 
-The persona tells the model how the owner writes and holds hard rules that the server checks before anything is sent. It is a Markdown file that lives outside the repository.
+The persona tells the model how the owner writes and holds hard rules that the server checks before anything is sent or saved as a draft. It is a Markdown file that lives outside the repository.
 
 ## Location and loading
 
@@ -34,7 +34,7 @@ An optional TOML front matter between a first line `+++` and the next `+++` line
 | `forbid.emoji_allow` | list of single characters | characters exempt from the emoji rule; default copyright, registered and trade mark signs, which are still refused when followed by U+FE0F |
 | `forbid.phrases` | list of strings | refused phrases, matched case-insensitively with Arabic diacritics, tatweel and letter forms folded |
 | `forbid.patterns` | list of Python regular expressions | refused patterns, compiled when the file loads |
-| `email`, `teams`, `rsvp` tables | | per channel rules below |
+| `email`, `teams`, `rsvp` tables | | per channel rules below; `rsvp` covers invitation comments, event titles and texts, and cancellation messages |
 | `sign_off` | string, or table of `default`, `en`, `ar` | the closing line; `ar` is used for Arabic text when present, otherwise `default` |
 | `sign_off_rule` | `required`, `forbidden` or `any` | default `any` |
 | `nothing_after_sign_off` | bool | no line may follow the closing |
@@ -48,7 +48,7 @@ An optional TOML front matter between a first line `+++` and the next `+++` line
 3. Errors: forbidden characters (each hit with an excerpt and the code point name), emoji, emoticons on Teams, phrases, patterns, and the language rule.
 4. Warnings: length and `language.no_context`.
 
-The send tools insert the final text from the review, never the raw input, then read the text back from the app and require it to match exactly before sending. The rules run again on the text that was read back.
+The send tools and `outlook_draft_save` insert the final text from the review, never the raw input, then read the text back from the app and require it to match exactly before sending or saving. `outlook_draft_send` runs the rules on the text that is in the draft at that moment. The rules run again on the text that was read back.
 
 ### Language rule
 

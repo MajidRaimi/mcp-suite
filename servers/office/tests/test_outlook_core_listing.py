@@ -5,10 +5,11 @@ from conftest import TODAY
 from fakes.trees import folder_row
 
 from office_mcp.features.outlook.listing import (
+    folder_pairs,
     parse_folder,
     parse_folders,
     parse_rows,
-    pick_folder_row,
+    pick_folder_pair,
     row_flags,
 )
 from office_mcp.features.outlook.models import Folder
@@ -60,12 +61,17 @@ def test_paths_follow_levels_and_favorites_are_marked() -> None:
     assert by_path["Saved Searches/Unread Mails"].path == "Saved Searches/Unread Mails"
 
 
+def picked(wanted: str) -> Node | None:
+    found = pick_folder_pair(folder_pairs(FOLDER_PANE), wanted)
+    return found[0] if found is not None else None
+
+
 def test_picking_a_folder_prefers_the_account_row_over_the_favorite() -> None:
-    assert pick_folder_row(FOLDER_PANE, "inbox") is FOLDER_PANE[4]
-    assert pick_folder_row(FOLDER_PANE, "Sent Items") is FOLDER_PANE[2]
-    assert pick_folder_row(FOLDER_PANE, "jane@example.com/Groups/Project Atlas") is FOLDER_PANE[7]
-    assert pick_folder_row(FOLDER_PANE, "proj") is FOLDER_PANE[7]
-    assert pick_folder_row(FOLDER_PANE, "Nowhere") is None
+    assert picked("inbox") is FOLDER_PANE[4]
+    assert picked("Sent Items") is FOLDER_PANE[2]
+    assert picked("jane@example.com/Groups/Project Atlas") is FOLDER_PANE[7]
+    assert picked("proj") is FOLDER_PANE[7]
+    assert picked("Nowhere") is None
 
 
 SEARCH_ROWS = [

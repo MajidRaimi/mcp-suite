@@ -1,31 +1,40 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from fakes.guard import RecordingGuard
 from fakes.p3_compose import (
+    DRAFTS_FOLDER,
     OWNER,
-    SENT_FOLDER,
+    SIGNATURE,
+    ComposeRig,
     FakeCompose,
+    FakeDraft,
     compose_rig,
     failing_exit_factory,
     inbox_key,
     latest_message,
     sent_row,
 )
+from fakes.trees import outlook_row
 
 from office_mcp.features.outlook.compose.gateway import (
     AlertSheet,
+    ComposeSurface,
     RecipientField,
     RecipientToken,
 )
-from office_mcp.features.outlook.compose.service import ForwardMail, NewMail, ReplyMail
+from office_mcp.features.outlook.compose.mails import ForwardMail, NewMail, ReplyMail
 from office_mcp.features.outlook.models import Person
 from office_mcp.shared.drafts import Channel, Draft, Fix, Review, Severity, Violation
 from office_mcp.shared.errors import (
+    AttachmentError,
     AxActionError,
     ComposeBusyError,
     ComposeError,
     DuplicateSendError,
+    OfficeError,
     PersonaViolationError,
     RecipientNotAllowedError,
     SendRefusedError,
@@ -41,6 +50,8 @@ SUBJECT = "Project Atlas budget"
 BODY = "Hi Bob,\nThe numbers are attached."
 CLOSING_BODY = BODY + "\n\nBest regards,"
 DISCARDED = "a copy is in Deleted Items"
+LOOK_FOLDERS = ["select:folder-drafts", "select:folder-sent"]
+LOOK_ONLY = ["open_new", "dismiss_popovers", "discard"]
 
 
 def new_mail(
@@ -89,6 +100,7 @@ def test_new_mail_inserts_the_reviewed_text_and_confirms_from_sent_items() -> No
         "add:To:bob@example.com",
         "set_subject",
         "insert_body",
+        "sensitivity:General",
         "press_send",
     ]
     intended, body_read, subject_read = rig.guard.verified[0]
@@ -144,7 +156,7 @@ def test_invalid_address_is_refused_before_anything() -> None:
     assert rig.compose.calls == []
 
 
-def test_dry_run_send_makes_no_ui_call_and_returns_the_final_text() -> None:
+def test_dry_run_send_writes_no_mail_and_returns_the_final_text() -> None:
     rig = compose_rig(guard=RecordingGuard([fixed_review(CLOSING_BODY)]))
 
     result = rig.service.send(new_mail(dry_run=True), rig.deadline())
@@ -152,10 +164,9 @@ def test_dry_run_send_makes_no_ui_call_and_returns_the_final_text() -> None:
     assert result.status is SendStatus.DRY_RUN
     assert result.to_record()["text_sent"] == CLOSING_BODY
     assert result.to_record()["ok"] is True
-    assert rig.compose.calls == []
-    assert rig.outlook.visible_calls() == []
+    assert rig.compose.calls == LOOK_ONLY
     assert rig.reader.calls == []
-    assert rig.scope_log == []
+    assert rig.compose.send_presses == 0
 
 
 def test_dry_run_reply_reads_only_the_latest_message() -> None:
@@ -172,8 +183,8 @@ def test_dry_run_reply_reads_only_the_latest_message() -> None:
     assert record["in_reply_to"]["key"] == inbox_key()
     assert record["recipients"]["to"] == ["omar@example.com"]
     assert rig.reader.calls == [(inbox_key(), "Inbox")]
-    assert rig.compose.calls == []
-    assert rig.outlook.visible_calls() == []
+    assert rig.compose.calls == LOOK_ONLY
+    assert rig.outlook.visible_calls() == LOOK_FOLDERS
     reviewed = rig.guard.reviewed[0]
     assert reviewed.context == "Could you send the numbers?"
     assert reviewed.context_author == "Omar Haddad"
@@ -191,8 +202,8 @@ def test_dry_run_forward_reads_only_the_latest_message() -> None:
     assert result.to_record()["text_sent"] == "FYI"
     assert result.to_record()["forwarded"]["key"] == inbox_key()
     assert rig.reader.calls == [(inbox_key(), None)]
-    assert rig.compose.calls == []
-    assert rig.outlook.visible_calls() == []
+    assert rig.compose.calls == LOOK_ONLY
+    assert rig.outlook.visible_calls() == LOOK_FOLDERS
 
 
 def test_reply_refuses_a_non_key_before_reading() -> None:
@@ -345,8 +356,8 @@ def test_busy_body_raises_and_inserts_nothing() -> None:
     assert "insert_body" not in rig.compose.calls
     assert not any(call.startswith("add:") for call in rig.compose.calls)
     assert rig.compose.send_presses == 0
-    assert rig.compose.discards == 1
-    assert DISCARDED in error_text(caught.value)
+    assert rig.compose.discards == 0
+    assert "left open" in error_text(caught.value)
 
 
 def test_busy_reply_is_left_open_untouched() -> None:
@@ -467,6 +478,18 @@ def test_memory_duplicate_guard_expires_after_two_minutes() -> None:
     assert rig.compose.send_presses == 2
 
 
+def test_without_a_sent_folder_nothing_is_sent_unless_duplicates_are_allowed() -> None:
+    rig = compose_rig()
+    rig.outlook.folders = [row for row in rig.outlook.folders if row.handle != "folder-sent"]
+
+    with pytest.raises(ComposeError, match="no Sent folder"):
+        rig.service.send(new_mail(), rig.deadline())
+    assert rig.compose.send_presses == 0
+
+    rig.service.send(new_mail(allow_duplicate=True), rig.deadline())
+    assert rig.compose.send_presses == 1
+
+
 def test_sent_items_duplicate_refuses_before_opening_compose() -> None:
     rig = compose_rig(sent_rows=[sent_row(SUBJECT)])
 
@@ -549,7 +572,7 @@ def test_sent_folder_is_visited_for_the_baseline() -> None:
     rig.service.send(new_mail(), rig.deadline())
 
     assert "select:folder-sent" in rig.outlook.visible_calls()
-    assert rig.outlook.folder == SENT_FOLDER
+    assert "select:folder-drafts" in rig.outlook.visible_calls()
 
 
 def test_foreign_alert_after_a_closed_send_is_left_alone_and_blocks_a_retry() -> None:
@@ -558,7 +581,7 @@ def test_foreign_alert_after_a_closed_send_is_left_alone_and_blocks_a_retry() ->
         buttons=("Cancel", "Save"),
         node=Node(role="AXSheet"),
     )
-    compose = FakeCompose(sheets=[("other-window", foreign), ("compose1", foreign)])
+    compose = FakeCompose(sheets=[("other-window", foreign)])
     rig = compose_rig(compose=compose)
     rig.compose.on_send = lambda: rig.deliver_to_sent(SUBJECT)
 
@@ -640,7 +663,7 @@ def test_bad_sensitivity_path_is_refused_before_any_ui(path: tuple[str, ...]) ->
     assert rig.scope_log == []
 
 
-def test_dry_run_reports_the_sensitivity_without_opening_anything() -> None:
+def test_dry_run_reports_the_sensitivity_without_setting_it() -> None:
     rig = compose_rig()
     mail = NewMail(
         to=("bob@example.com",), subject=SUBJECT, body=BODY, sensitivity=("General",), dry_run=True
@@ -650,7 +673,7 @@ def test_dry_run_reports_the_sensitivity_without_opening_anything() -> None:
 
     assert result.status is SendStatus.DRY_RUN
     assert result.to_record()["sensitivity"] == ["General"]
-    assert rig.compose.calls == []
+    assert rig.compose.calls == LOOK_ONLY
 
 
 def test_reply_takes_a_sensitivity_label() -> None:
@@ -672,3 +695,373 @@ def test_forward_takes_a_sensitivity_label() -> None:
     )
 
     assert "sensitivity:General" in rig.compose.calls
+
+
+def test_a_send_carries_the_outlook_warnings_of_its_own_run_only() -> None:
+    rig = compose_rig()
+    rig.notices.add(("left over from an earlier call",))
+
+    def press() -> None:
+        rig.notices.add(("Sign-in needed",))
+        rig.deliver_to_sent(SUBJECT)
+
+    rig.compose.on_send = press
+
+    result = rig.service.send(new_mail(), rig.deadline())
+
+    assert result.status is SendStatus.SENT
+    assert "Sign-in needed" in result.notes
+    assert "left over from an earlier call" not in result.notes
+
+
+def draft_row(subject: str, preview: str, time_label: str = "9:27 AM") -> Node:
+    return outlook_row(f"Bob Sample, {subject},     {time_label},        {preview}")
+
+
+def draft_on_send(rig: ComposeRig, preview: str, sent_after: float | None = None) -> None:
+    def press() -> None:
+        rows = rig.outlook.folder_rows_by_name.setdefault(DRAFTS_FOLDER, [])
+        rows.insert(0, draft_row(SUBJECT, preview))
+        if sent_after is not None:
+            rig.clock.alarms.append(
+                (rig.clock() + sent_after, lambda: rig.deliver_to_sent(SUBJECT))
+            )
+
+    rig.compose.on_press = press
+
+
+SAVED_TEXT = "Hi Bob, The numbers are attached. Jane Doe Example Corp"
+
+
+def test_a_closed_mail_that_stays_in_drafts_is_reported_as_not_sent() -> None:
+    rig = compose_rig()
+    draft_on_send(rig, SAVED_TEXT)
+
+    result = rig.service.send(new_mail(), rig.deadline())
+
+    record = result.to_record()
+    assert record["status"] == "not_sent"
+    assert record["ok"] is False
+    assert record["message_ref"]
+    assert any("not sent, still in Drafts" in note for note in record["notes"])
+    assert not any("may have been sent" in note for note in record["notes"])
+
+
+def test_a_mail_that_was_not_sent_needs_allow_duplicate_to_go_out_again() -> None:
+    rig = compose_rig()
+    draft_on_send(rig, SAVED_TEXT)
+    rig.service.send(new_mail(), rig.deadline())
+
+    with pytest.raises(DuplicateSendError):
+        rig.service.send(new_mail(), rig.deadline())
+
+    assert rig.compose.send_presses == 1
+
+
+def test_a_copy_in_drafts_while_the_compose_is_open_proves_nothing() -> None:
+    rig = compose_rig(compose=FakeCompose(close_on_send=False))
+    draft_on_send(rig, SAVED_TEXT)
+
+    result = rig.service.send(new_mail(), rig.deadline())
+
+    assert result.status is SendStatus.UNCONFIRMED
+    assert result.verified is False
+    assert any("a copy is in Drafts" in note for note in result.notes)
+    assert rig.sends.last(60) is not None
+
+
+def show_ordinary_draft(rig: ComposeRig) -> None:
+    rig.compose.show_draft(FakeDraft(subject=SUBJECT))
+
+
+def test_a_draft_that_was_there_before_the_send_proves_nothing() -> None:
+    rig = compose_rig()
+    rig.outlook.folder_rows_by_name[DRAFTS_FOLDER] = [draft_row(SUBJECT, SAVED_TEXT, "9:01 AM")]
+    rig.compose.on_row = lambda: show_ordinary_draft(rig)
+
+    result = rig.service.send(new_mail(), rig.deadline())
+
+    assert result.status is SendStatus.UNCONFIRMED
+    assert any("not found in Sent, the Outbox or Drafts" in note for note in result.notes)
+    assert rig.sends.last(60) is not None
+
+
+def test_a_mail_that_leaves_drafts_late_is_reported_as_sent() -> None:
+    rig = compose_rig()
+    draft_on_send(rig, SAVED_TEXT, sent_after=12.0)
+
+    assert rig.service.send(new_mail(), rig.deadline()).status is SendStatus.SENT
+
+
+def test_without_time_to_watch_the_draft_the_send_stays_unconfirmed() -> None:
+    rig = compose_rig()
+    draft_on_send(rig, SAVED_TEXT)
+
+    result = rig.service.send(new_mail(), rig.deadline(12.0))
+
+    assert result.status is SendStatus.UNCONFIRMED
+
+
+def test_a_mail_in_sent_wins_over_a_leftover_draft_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = compose_rig(compose=FakeCompose(close_on_send=False))
+    rig.outlook.folder_rows_by_name[DRAFTS_FOLDER] = [
+        draft_row(SUBJECT, "Hi Bob, The numbers are attached.")
+    ]
+    rig.compose.on_row = lambda: show_ordinary_draft(rig)
+    rig.deliver_to_sent("Something else")
+    pressed = rig.compose.press_send
+
+    def press(button: Node) -> None:
+        pressed(button)
+        rig.deliver_to_sent(SUBJECT)
+
+    monkeypatch.setattr(rig.compose, "press_send", press)
+
+    result = rig.service.send(new_mail(), rig.deadline())
+
+    assert result.status is SendStatus.SENT
+
+
+def test_an_alert_over_the_compose_stops_before_send() -> None:
+    sheet = AlertSheet(text="Give a reason", buttons=("Cancel",), node=Node(role="AXSheet"))
+    rig = compose_rig(compose=FakeCompose(sheets=[("compose1", sheet)]))
+
+    with pytest.raises(ComposeError, match="Send was not pressed"):
+        rig.service.send(new_mail(), rig.deadline())
+
+    assert rig.compose.send_presses == 0
+    assert rig.compose.discards == 1
+
+
+def test_drafts_is_not_the_folder_on_screen_when_the_mail_opens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = compose_rig()
+    shown: list[str] = []
+    open_new = rig.compose.open_new
+
+    def opening() -> ComposeSurface:
+        shown.append(rig.outlook.folder)
+        return open_new()
+
+    monkeypatch.setattr(rig.compose, "open_new", opening)
+
+    rig.service.send(new_mail(), rig.deadline())
+
+    assert shown == ["Sent Items"]
+
+
+def late_list(rig: ComposeRig, monkeypatch: pytest.MonkeyPatch, *reads: tuple[str, ...]) -> None:
+    left = list(reads)
+    monkeypatch.setattr(
+        rig.attachments, "attached", lambda _surface: left.pop(0) if len(left) > 1 else left[0]
+    )
+
+
+def test_a_forward_waits_until_the_attachments_of_the_mail_are_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = compose_rig(FakeCompose(reply_subject="FW: Project Atlas budget"))
+    rig.compose.on_send = lambda: rig.deliver_to_sent("FW: Project Atlas budget")
+    late_list(rig, monkeypatch, (), ("plan.pdf",), ("plan.pdf", "sheet.xlsx"))
+
+    result = rig.service.forward(
+        ForwardMail(key=inbox_key(), to=("bob@example.com",), body="Hello"), rig.deadline(90)
+    )
+
+    assert result.status is SendStatus.SENT
+
+
+def test_a_forward_waits_longer_when_the_mail_is_known_to_have_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    latest = replace(latest_message(inbox_key()), files=1)
+    rig = compose_rig(FakeCompose(reply_subject="FW: Project Atlas budget"), latest=latest)
+    rig.compose.on_send = lambda: rig.deliver_to_sent("FW: Project Atlas budget")
+    late_list(rig, monkeypatch, *[() for _ in range(12)], ("plan.pdf",))
+
+    result = rig.service.forward(
+        ForwardMail(key=inbox_key(), to=("bob@example.com",), body="Hello"), rig.deadline(90)
+    )
+
+    assert result.status is SendStatus.SENT
+
+
+def test_the_wait_for_attachments_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = compose_rig(FakeCompose(reply_subject="FW: Project Atlas budget"))
+    count = [0]
+
+    def restless(_surface: ComposeSurface) -> tuple[str, ...]:
+        count[0] += 1
+        return tuple(f"{number}.txt" for number in range(count[0]))
+
+    monkeypatch.setattr(rig.attachments, "attached", restless)
+
+    with pytest.raises(AttachmentError):
+        rig.service.forward(
+            ForwardMail(key=inbox_key(), to=("bob@example.com",), body="Hello"), rig.deadline(90)
+        )
+
+    assert rig.compose.send_presses == 0
+
+
+def test_a_reply_does_not_wait_for_attachments() -> None:
+    rig = compose_rig(FakeCompose(prefilled={RecipientField.TO: ["omar@example.com"]}))
+    rig.compose.on_send = lambda: rig.deliver_to_sent("RE: Project Atlas budget")
+
+    rig.service.reply(ReplyMail(key=inbox_key(), body="Hello"), rig.deadline(90))
+
+    assert rig.attachments.busy_reads == 0
+
+
+def changing_signature(
+    rig: ComposeRig, monkeypatch: pytest.MonkeyPatch, discard_error: OfficeError | None
+) -> None:
+    insert, writes = rig.compose.insert_body, [0]
+
+    def insert_and_change(surface: ComposeSurface, text: str) -> None:
+        insert(surface, text)
+        writes[0] += 1
+        if writes[0] == 1:
+            rig.compose._base = "\nAnother card"
+            rig.compose.discard_error = discard_error
+
+    monkeypatch.setattr(rig.compose, "insert_body", insert_and_change)
+
+
+@pytest.mark.parametrize("error", [UiTimeoutError("it did not close"), None])
+def test_a_first_copy_that_stays_open_is_named_in_the_result(
+    error: OfficeError | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = compose_rig()
+    rig.compose.on_send = lambda: rig.deliver_to_sent("Hi")
+    changing_signature(rig, monkeypatch, error)
+
+    result = rig.service.send(
+        NewMail(to=("bob@example.com",), subject="Hi", body="Hello"), rig.deadline(200)
+    )
+
+    assert result.status is SendStatus.SENT
+    assert rig.compose.send_presses == 1
+    assert any("first copy" in note for note in result.notes) is (error is not None)
+
+
+def test_a_first_copy_in_drafts_does_not_prove_that_the_mail_was_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = compose_rig()
+
+    def stays_in_drafts() -> None:
+        rig.put_in_drafts("Hi", "Hello")
+
+    rig.compose.on_send = stays_in_drafts
+    changing_signature(rig, monkeypatch, UiTimeoutError("it did not close"))
+
+    result = rig.service.send(
+        NewMail(to=("bob@example.com",), subject="Hi", body="Hello"), rig.deadline(200)
+    )
+
+    assert result.status is SendStatus.UNCONFIRMED
+    assert not result.verified
+
+
+def untitled(rig: ComposeRig, preview: str) -> None:
+    rig.put_in_drafts("No subject", preview, who="(no recipient)")
+
+
+NOTES = "\nprivate notes, do not send"
+
+
+@pytest.mark.parametrize("inline", [True, False])
+def test_an_untitled_draft_of_the_owner_is_never_sent_or_discarded(inline: bool) -> None:
+    rig = compose_rig(FakeCompose(baseline=NOTES, inline_new=inline, sender_name="Jane Doe"))
+    untitled(rig, "private notes, do not send")
+
+    with pytest.raises(ComposeBusyError, match="untitled draft") as caught:
+        rig.service.send(
+            NewMail(to=("bob@example.com",), subject="Hi", body="Hello"), rig.deadline(90)
+        )
+
+    assert "left open" in error_text(caught.value)
+    assert rig.compose.discards == 0
+    assert rig.compose.send_presses == 0
+    assert "insert_body" not in rig.compose.calls
+
+
+def test_owner_notes_that_load_after_the_new_mail_was_taken_are_left_alone() -> None:
+    rig = compose_rig(FakeCompose(baseline="", late_baselines=["", "", NOTES, NOTES, NOTES]))
+    untitled(rig, "private notes, do not send")
+
+    with pytest.raises(ComposeBusyError, match="untitled draft"):
+        rig.service.send(
+            NewMail(to=("bob@example.com",), subject="Hi", body="Hello"), rig.deadline(90)
+        )
+
+    assert rig.compose.discards == 0
+
+
+def test_an_early_error_does_not_discard_an_untitled_draft_of_the_owner() -> None:
+    rig = compose_rig(FakeCompose(baseline=NOTES))
+    untitled(rig, "private notes, do not send")
+
+    with pytest.raises(ComposeError, match="stopped on purpose"):
+        rig.service.send(
+            NewMail(to=("bob@example.com",), subject="Hi", body="Hello"),
+            rig.deadline(90),
+            fail_at="after_open",
+        )
+
+    assert rig.compose.discards == 0
+
+
+def test_an_empty_untitled_draft_with_only_the_card_does_not_block_a_send() -> None:
+    rig = compose_rig(FakeCompose(sender_name="Jane Doe", inline_new=True))
+    rig.compose.on_send = lambda: rig.deliver_to_sent("Hi")
+    untitled(rig, "Jane Doe Example Corp")
+
+    result = rig.service.send(
+        NewMail(to=("bob@example.com",), subject="Hi", body="Hello"), rig.deadline(90)
+    )
+
+    assert result.status is SendStatus.SENT
+
+
+def test_a_card_that_was_seen_before_is_known_without_the_senders_name() -> None:
+    rig = compose_rig(FakeCompose(baseline="\nExample Corp\nFinance"))
+    rig.compose.on_send = lambda: rig.deliver_to_sent("Hi")
+    first = NewMail(to=("bob@example.com",), subject="Hi", body="Hello")
+    rig.service.send(first, rig.deadline(90))
+    rig.compose.on_send = lambda: rig.deliver_to_sent("Next")
+    untitled(rig, "Example Corp Finance")
+
+    result = rig.service.send(replace(first, subject="Next"), rig.deadline(90))
+
+    assert result.status is SendStatus.SENT
+
+
+@pytest.mark.parametrize(
+    "card", ["\n\t\nJane\xa0Doe\n\u200b\u200b\nExample\xa0Corp", "\n\nGet Outlook for Mac"]
+)
+def test_the_usual_cards_are_told_from_owner_notes(card: str) -> None:
+    rig = compose_rig(FakeCompose(baseline=card, sender_name="Jane Doe"))
+    rig.compose.on_send = lambda: rig.deliver_to_sent("Hi")
+    rig.card = card
+    untitled(rig, "")
+
+    result = rig.service.send(
+        NewMail(to=("bob@example.com",), subject="Hi", body="Hello"), rig.deadline(90)
+    )
+
+    assert result.status is SendStatus.SENT
+
+
+def test_notes_below_a_known_card_are_still_the_owners() -> None:
+    rig = compose_rig(FakeCompose(sender_name="Jane Doe"))
+    rig.compose.on_send = lambda: rig.deliver_to_sent("Hi")
+    mail = NewMail(to=("bob@example.com",), subject="Hi", body="Hello")
+    rig.service.send(mail, rig.deadline(90))
+    rig.compose.baseline = f"{SIGNATURE}\nprivate notes"
+    untitled(rig, "Jane Doe Example Corp private notes")
+
+    with pytest.raises(ComposeBusyError, match="untitled draft"):
+        rig.service.send(replace(mail, subject="Next"), rig.deadline(90))

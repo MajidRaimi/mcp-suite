@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from fakes.clock import FakeClock
 from fakes.drivers import fake_runtime, teams_rig
+from fakes.lock import MemoryUiLock
 from fakes.p6_trees import activity_feed, activity_item, rail_handle, teams_screen
 from fakes.teams_gateway import FakeTeamsGateway
 
@@ -9,7 +11,10 @@ from office_mcp.features.teams.activity.parse import classify, parse_activity
 from office_mcp.features.teams.rail import TeamsApp
 from office_mcp.features.teams.reading.factory import build_teams_reading
 from office_mcp.features.teams.reading.service import TeamsReadingService
+from office_mcp.features.teams.reading.tools import TeamsReadingTools
 from office_mcp.shared.node import Node
+from office_mcp.shared.owner import Owner
+from office_mcp.shared.runner import Lazy, Runner
 
 OMAR_THREAD = "19:omar@unq.gbl.spaces"
 MENTION = activity_item(
@@ -53,6 +58,21 @@ class ActivityDesk:
 
 def reading(gateway: FakeTeamsGateway) -> TeamsReadingService:
     return build_teams_reading(fake_runtime(), teams_rig(gateway).driver)
+
+
+def test_the_feed_is_paged_with_an_offset() -> None:
+    gateway = FakeTeamsGateway([])
+    ActivityDesk(gateway)
+    clock = FakeClock()
+    runner = Runner(MemoryUiLock(clock), clock, lock_timeout=20, stale_after=10)
+    feed = TeamsReadingTools(runner, Lazy(lambda: reading(gateway)), Owner("Jane Doe"))
+
+    first = feed.teams_activity(limit=2)
+    last = feed.teams_activity(limit=2, offset=2)
+
+    assert (first["returned"], first["total"], first["next_offset"]) == (2, 3, 2)
+    assert (last["returned"], last["next_offset"]) == (1, None)
+    assert last["items"][0]["kind"] == "missed_call"
 
 
 def test_titles_map_to_kinds_and_people() -> None:
@@ -107,7 +127,7 @@ def test_unread_filter_is_switched_on_for_the_read_then_back_and_the_rail_restor
     gateway = FakeTeamsGateway([])
     desk = ActivityDesk(gateway)
 
-    items = reading(gateway).activity(ActivityFilter.UNREAD, 30)
+    items = reading(gateway).activity(ActivityFilter.UNREAD, 30).value
 
     assert [item.title for item in items] == ["Omar Haddad mentioned you"]
     assert gateway.pressed == [
@@ -123,7 +143,7 @@ def test_all_switches_an_owner_filter_off_and_puts_it_back() -> None:
     gateway = FakeTeamsGateway([])
     desk = ActivityDesk(gateway, unread=True)
 
-    items = reading(gateway).activity(ActivityFilter.ALL, 2)
+    items = reading(gateway).activity(ActivityFilter.ALL, 2).value
 
     assert [item.kind for item in items] == [ActivityKind.MENTION, ActivityKind.REPLY]
     assert gateway.pressed.count("toggle:Unread") == 2
@@ -135,7 +155,7 @@ def test_mentions_filter_leaves_unread_alone() -> None:
     gateway = FakeTeamsGateway([])
     desk = ActivityDesk(gateway)
 
-    items = reading(gateway).activity(ActivityFilter.MENTIONS, 30)
+    items = reading(gateway).activity(ActivityFilter.MENTIONS, 30).value
 
     assert [item.kind for item in items] == [ActivityKind.MENTION]
     assert "toggle:Unread" not in gateway.pressed

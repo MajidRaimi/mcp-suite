@@ -6,6 +6,8 @@ import pytest
 from fakes.clock import FakeClock
 from fakes.guard import RecordingGuard
 from fakes.p4_calendar import CalendarDesk, CalendarRig, DeskEvent, calendar_rig
+from fakes.p4_calendar_live import invitation, live_rig, own_appointment
+from fakes.p8_rsvp_card import ANSWERS, RsvpDesk, meeting
 from fakes.workspace import FakeWorkspace
 
 from office_mcp.features.calendar.models import MyResponse
@@ -13,6 +15,7 @@ from office_mcp.features.calendar.rsvp import rsvp_request
 from office_mcp.features.teams.rail import TeamsApp
 from office_mcp.shared.drafts import Channel, Draft, Review, Severity, Violation
 from office_mcp.shared.errors import (
+    ActionNotVerifiedError,
     ComposeBusyError,
     ElementNotFoundError,
     PersonaViolationError,
@@ -20,6 +23,7 @@ from office_mcp.shared.errors import (
     SendRefusedError,
     TargetError,
     TextEntryError,
+    UiTimeoutError,
 )
 from office_mcp.shared.focus import FocusOutcome
 from office_mcp.shared.recipients import RecipientGuard, parse_allowlist
@@ -27,6 +31,7 @@ from office_mcp.shared.runner import Deadline
 
 MONDAY = date(2026, 11, 16)
 OWNER_APP = 100
+COMMITS = ("accept", "decline", "item:Tentative")
 
 
 def deadline() -> Deadline:
@@ -53,13 +58,14 @@ def respond(
     notify: bool = True,
     comment: str | None = None,
     dry_run: bool = False,
+    scope: str = "occurrence",
 ) -> dict[str, object]:
-    request = rsvp_request(event, response, notify, comment, dry_run)
+    request = rsvp_request(event, response, notify, comment, dry_run, scope)
     return rig.service.respond(request, deadline()).to_record()
 
 
 def commits(rig: CalendarRig) -> list[str]:
-    return [item for item in rig.desk.pressed if item in ("accept", "decline", "item:Tentative")]
+    return [item for item in rig.desk.pressed if item in COMMITS]
 
 
 def test_accept_presses_once_verifies_and_restores_everything() -> None:
@@ -207,7 +213,7 @@ def test_unconfirmed_response_is_not_ok_and_says_check_first() -> None:
     assert commits(rig) == ["accept"]
 
 
-def test_dry_run_runs_checks_and_touches_nothing() -> None:
+def test_dry_run_opens_the_card_checks_it_and_changes_nothing() -> None:
     rig, event = listed_rig()
 
     record = respond(rig, event, "accept", comment="See you there", dry_run=True)
@@ -215,8 +221,25 @@ def test_dry_run_runs_checks_and_touches_nothing() -> None:
     assert record["ok"] is True
     assert record["verified"] is False
     assert record["notified"] is False
-    assert rig.desk.snapshots == 0
+    assert "event:0" in rig.desk.pressed
+    assert {"email", "more", *COMMITS}.isdisjoint(rig.desk.pressed)
+    assert rig.text.writes == []
+    assert rig.desk.peek_for is None
     assert rig.guard.reviewed[0].channel is Channel.RSVP
+
+
+def test_dry_run_finds_what_would_stop_the_answer() -> None:
+    rig, event = live_card(RsvpDesk([own_appointment("Atlas review", MONDAY)]))
+
+    with pytest.raises(TargetError, match="the owner organizes this event"):
+        respond(rig, event, "accept", dry_run=True)
+
+
+def test_dry_run_of_a_repeating_event_needs_the_scope_choice() -> None:
+    rig, event = live_card(RsvpDesk([meeting(recurring=True)], scope_hidden=True))
+
+    with pytest.raises(SendRefusedError, match="whole series"):
+        respond(rig, event, "accept", dry_run=True)
 
 
 @pytest.mark.parametrize(
@@ -230,3 +253,202 @@ def test_dry_run_runs_checks_and_touches_nothing() -> None:
 def test_request_validation(response: str, notify: bool, comment: str | None, message: str) -> None:
     with pytest.raises(TargetError, match=message):
         rsvp_request("0123456789ab", response, notify, comment, False)
+
+
+def live_card(desk: RsvpDesk) -> tuple[CalendarRig, str]:
+    rig = live_rig(desk)
+    event = rig.service.events("2026-11-16", 1, False, 10, deadline())[0]
+    desk.pressed.clear()
+    return rig, event.id
+
+
+def final_presses(rig: CalendarRig) -> list[str]:
+    return [handle for handle in rig.desk.pressed if handle in ANSWERS]
+
+
+@pytest.mark.parametrize(
+    ("response", "pressed"),
+    [("accept", "accept"), ("decline", "decline"), ("tentative", "item:Tentative")],
+)
+def test_card_without_dom_ids_is_answered_once_and_checked_on_the_event_page(
+    response: str, pressed: str
+) -> None:
+    rig, event = live_card(RsvpDesk([meeting()]))
+
+    record = respond(rig, event, response)
+
+    assert record["verified"] is True
+    assert final_presses(rig) == [pressed]
+    assert "follow" not in rig.desk.pressed
+
+
+def test_card_of_another_event_is_never_answered() -> None:
+    other = invitation("Contoso sync", MONDAY, "15:00 to 15:30")
+    rig, event = live_card(RsvpDesk([meeting(), other]))
+    rig.desk.opens_instead = 1
+
+    with pytest.raises(ActionNotVerifiedError, match="another event"):
+        respond(rig, event, "accept")
+
+    assert final_presses(rig) == []
+    assert rig.desk.peek_for is None
+
+
+def test_card_whose_time_cannot_be_read_is_not_answered() -> None:
+    odd = meeting()
+    odd.odd_time = "Tomorrow at 10:00"
+    rig, event = live_card(RsvpDesk([odd]))
+
+    with pytest.raises(ActionNotVerifiedError, match="does not show clearly"):
+        respond(rig, event, "accept")
+
+    assert final_presses(rig) == []
+
+
+def test_only_the_occurrence_is_answered_by_default() -> None:
+    desk = RsvpDesk([meeting(recurring=True)], scope_label="RSVP to this series")
+    rig, event = live_card(desk)
+
+    assert respond(rig, event, "accept")["verified"] is True
+    assert desk.answered_for == ["RSVP to this event"]
+
+
+def test_the_series_is_answered_only_when_asked() -> None:
+    desk = RsvpDesk([meeting(recurring=True)])
+    rig, event = live_card(desk)
+
+    assert respond(rig, event, "accept", scope="series")["verified"] is True
+    assert desk.answered_for == ["RSVP to this series"]
+
+
+def test_repeating_event_without_a_scope_choice_is_not_answered() -> None:
+    desk = RsvpDesk([meeting(recurring=True)], scope_hidden=True)
+    rig, event = live_card(desk)
+
+    with pytest.raises(SendRefusedError, match="whole series"):
+        respond(rig, event, "accept")
+
+    assert final_presses(rig) == []
+
+
+def test_scope_that_does_not_change_sends_nothing() -> None:
+    desk = RsvpDesk([meeting(recurring=True)], scope_stuck=True)
+    rig, event = live_card(desk)
+
+    with pytest.raises(ActionNotVerifiedError, match="did not switch"):
+        respond(rig, event, "accept", scope="series")
+
+    assert final_presses(rig) == []
+
+
+def test_scope_that_changes_before_the_answer_sends_nothing() -> None:
+    desk = RsvpDesk([meeting(recurring=True)], scope_drifts=True)
+    rig, event = live_card(desk)
+
+    with pytest.raises(ActionNotVerifiedError, match="any more"):
+        respond(rig, event, "accept", notify=False)
+
+    assert final_presses(rig) == []
+
+
+def test_event_already_answered_the_same_way_is_left_alone() -> None:
+    done = meeting()
+    done.answered = 'You responded "Accept"'
+    rig, event = live_card(RsvpDesk([done]))
+
+    record = respond(rig, event, "accept")
+
+    assert "already accepted" in str(record["detail"])
+    assert record["notified"] is False
+    assert final_presses(rig) == []
+
+
+def test_event_answered_differently_is_refused() -> None:
+    done = meeting()
+    done.answered = 'You responded "Accept"'
+    rig, event = live_card(RsvpDesk([done]))
+
+    with pytest.raises(TargetError, match="already answered"):
+        respond(rig, event, "decline")
+
+    assert final_presses(rig) == []
+
+
+def test_declined_event_that_leaves_the_calendar_is_confirmed() -> None:
+    rig, event = live_card(RsvpDesk([meeting()], removes_declined=True))
+
+    assert respond(rig, event, "decline")["verified"] is True
+
+
+def test_event_missing_during_a_redraw_does_not_confirm_a_decline() -> None:
+    rig, event = live_card(RsvpDesk([meeting()], apply_response=False, flickers=1))
+
+    record = respond(rig, event, "decline")
+
+    assert record["ok"] is False
+    assert "before retrying" in str(record["detail"])
+    assert final_presses(rig) == ["decline"]
+
+
+def test_empty_calendar_after_a_decline_is_no_proof_while_other_events_are_missing() -> None:
+    other = invitation("Budget talk", MONDAY)
+    desk = RsvpDesk([meeting(), other], apply_response=False, flickers=1_000)
+    rig = live_rig(desk)
+    listed = rig.service.events("2026-11-16", 1, False, 10, deadline())
+    event = next(item for item in listed if item.subject == "Contoso sync")
+
+    record = respond(rig, event.id, "decline")
+
+    assert record["ok"] is False
+    assert "before retrying" in str(record["detail"])
+
+
+def test_nothing_is_answered_without_time_to_check_it_afterwards() -> None:
+    rig, event = live_card(RsvpDesk([meeting()]))
+    request = rsvp_request(event, "accept", True, None, False)
+
+    with pytest.raises(UiTimeoutError, match="nothing was sent"):
+        rig.service.respond(request, Deadline.after(FakeClock(), 20.0))
+
+    assert final_presses(rig) == []
+
+
+def test_event_missing_during_a_redraw_is_looked_for_again_after_accepting() -> None:
+    rig, event = live_card(RsvpDesk([meeting()], flickers=2))
+
+    assert respond(rig, event, "accept")["verified"] is True
+    assert final_presses(rig) == ["accept"]
+
+
+def test_own_event_is_refused_without_opening_its_form() -> None:
+    rig, event = live_card(RsvpDesk([own_appointment("Atlas review", MONDAY)]))
+
+    with pytest.raises(TargetError, match="the owner organizes this event"):
+        respond(rig, event, "decline")
+
+    assert "view" not in rig.desk.pressed
+    assert final_presses(rig) == []
+
+
+def test_missing_tentative_choice_sends_nothing() -> None:
+    rig, event = live_card(RsvpDesk([meeting()], more_items=("Propose new time",)))
+
+    with pytest.raises(ElementNotFoundError, match="nothing was sent"):
+        respond(rig, event, "tentative")
+
+    assert final_presses(rig) == []
+
+
+def test_comment_the_box_did_not_take_sends_nothing() -> None:
+    rig, event = live_card(RsvpDesk([meeting()]))
+    rig.text.typo = "\n"
+
+    with pytest.raises(TextEntryError):
+        respond(rig, event, "accept", comment="See you there")
+
+    assert final_presses(rig) == []
+
+
+def test_scope_must_be_known() -> None:
+    with pytest.raises(TargetError, match="occurrence or series"):
+        rsvp_request("20261116-0123456789ab", "accept", True, None, False, "everything")

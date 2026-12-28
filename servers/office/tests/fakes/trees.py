@@ -204,13 +204,14 @@ def rail(selected: str | None = CHAT_APP_ID) -> Node:
     return Node(role="AXGroup", subrole="AXLandmarkNavigation", title="Apps", children=toggles)
 
 
-def chat_header(thread: str, participants: list[str] | None = None) -> Node:
+def chat_header(thread: str, participants: list[str] | None = None, name: str = "") -> Node:
     people = tuple(
         Node(role="AXGroup", title=f"{name} Available", dom_id=f"chat-topic-person-8:orgid:{name}")
         for name in participants or []
     )
     roster = Node(role="AXList", title="Chat participants", children=people)
-    return Node(role="AXGroup", dom_id=f"chat-header-{thread}", children=(roster,))
+    named = (Node(role="AXGroup", title=name),) if name else ()
+    return Node(role="AXGroup", dom_id=f"chat-header-{thread}", children=(*named, roster))
 
 
 def teams_window(

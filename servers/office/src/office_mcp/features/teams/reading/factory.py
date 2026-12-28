@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from office_mcp.features.teams.activity.service import ActivityReader
 from office_mcp.features.teams.channels.service import ChannelReader
+from office_mcp.features.teams.chats.listing import ChatLister
 from office_mcp.features.teams.driver import TeamsDriver
 from office_mcp.features.teams.messages.service import MessageService
 from office_mcp.features.teams.reading.service import TeamsReaders, TeamsReadingService
@@ -15,6 +16,7 @@ def build_teams_readers(runtime: Runtime, teams: TeamsDriver) -> TeamsReaders:
     waiter = teams.waiter
     return TeamsReaders(
         chats=teams.chats,
+        lister=ChatLister(gateway, teams.chats, waiter),
         messages=MessageService(gateway, teams.opener, teams.zone, waiter),
         unread=UnreadKeeper(gateway, teams.chats, waiter),
         activity=ActivityReader(gateway, waiter),

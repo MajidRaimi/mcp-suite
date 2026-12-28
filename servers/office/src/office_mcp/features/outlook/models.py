@@ -51,6 +51,7 @@ class Summary:
 class Row:
     summary: Summary
     node: Node
+    members: tuple[Row, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,52 @@ class ThreadMessage:
 
 
 @dataclass(frozen=True)
+class Reaction:
+    name: str
+    count: int
+
+    def to_record(self) -> dict[str, Any]:
+        return {"name": self.name, "count": self.count}
+
+
+@dataclass(frozen=True)
+class MessageDetails:
+    categories: tuple[str, ...] | None = None
+    archive_policy: str | None = None
+    retention_label: str | None = None
+    pinned: bool | None = None
+    can_react: bool | None = None
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "categories": None if self.categories is None else list(self.categories),
+            "archive_policy": self.archive_policy,
+            "retention_label": self.retention_label,
+            "pinned": self.pinned,
+            "can_react": self.can_react,
+        }
+
+    def unread_fields(self) -> tuple[str, ...]:
+        return tuple(name for name, value in self.to_record().items() if value is None)
+
+
+@dataclass(frozen=True)
+class MessageFacts:
+    notices: tuple[str, ...] = ()
+    external_sender: bool = False
+    reactions: tuple[Reaction, ...] = ()
+    details: MessageDetails | None = None
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "notices": list(self.notices),
+            "external_sender": self.external_sender,
+            "reactions": [reaction.to_record() for reaction in self.reactions],
+            **(self.details.to_record() if self.details is not None else {}),
+        }
+
+
+@dataclass(frozen=True)
 class Email:
     subject: str
     tags: tuple[str, ...]
@@ -105,22 +152,10 @@ class Email:
     summary: Summary | None = None
     messages: tuple[ThreadMessage, ...] = ()
     attachments: tuple[Attachment, ...] = ()
-
-    def to_record(self) -> dict[str, Any]:
-        return {
-            "subject": self.subject,
-            "tags": list(self.tags),
-            "from": self.sender.to_record() if self.sender else None,
-            "recipients": {
-                kind: [person.to_record() for person in people]
-                for kind, people in self.recipients.items()
-            },
-            "hidden_recipients": self.hidden_recipients,
-            "sent": self.sent,
-            "notes": list(self.notes),
-            "body": self.body,
-            "truncated": self.truncated,
-            "conversation": self.summary.to_record() if self.summary else None,
-            "messages": [message.to_record() for message in self.messages],
-            "attachments": [attachment.to_record() for attachment in self.attachments],
-        }
+    message: int | None = None
+    more_messages: bool = False
+    body_offset: int = 0
+    body_length: int = 0
+    text_length: int = 0
+    lead: str = ""
+    facts: MessageFacts = MessageFacts()

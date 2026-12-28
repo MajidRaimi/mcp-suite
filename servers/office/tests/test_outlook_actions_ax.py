@@ -158,6 +158,28 @@ def test_pick_of_the_first_folder_only_returns_to_the_top() -> None:
     assert setup.events.clicks == []
 
 
+def test_no_key_is_pressed_when_the_search_box_does_not_take_the_keyboard() -> None:
+    setup = build()
+    setup.box.on_set["AXFocused"] = lambda _value: None
+
+    with pytest.raises(ActionNotVerifiedError, match="no key was pressed"):
+        setup.actions.pick_move_target(
+            MoveSheet(setup.sheet), parse_target(f"Inbox, {ACCOUNT}") or pytest.fail()
+        )
+
+    assert setup.events.presses == []
+
+
+def test_pick_refuses_when_the_sheet_marks_another_folder() -> None:
+    setup = build()
+    setup.travel.attributes["AXSelected"] = True
+
+    with pytest.raises(ActionNotVerifiedError, match="nothing was moved"):
+        setup.actions.pick_move_target(
+            MoveSheet(setup.sheet), parse_target(f"Inbox, {ACCOUNT}") or pytest.fail()
+        )
+
+
 def test_pick_refuses_a_folder_the_sheet_no_longer_lists() -> None:
     setup = build()
     setup.travel.remove()
@@ -189,3 +211,71 @@ def test_cancel_presses_the_sheet_cancel_button() -> None:
     setup.actions.cancel_move(MoveSheet(setup.sheet))
 
     assert setup.actions.sheet_open(MoveSheet(setup.sheet)) is False
+
+
+def test_a_menu_item_that_an_open_draft_disables_works_once_the_list_has_focus() -> None:
+    setup = build()
+    travel = setup.rig.root.children[-1].children[0].children[0].children[0].children[0].children[0]
+    travel.attributes["AXEnabled"] = False
+    table = setup.rig.root.children[0].children[1]
+
+    def focus(value: object) -> None:
+        table.attributes["AXFocused"] = value
+        travel.attributes["AXEnabled"] = True
+
+    table.on_set["AXFocused"] = focus
+
+    setup.actions.press_menu(("Message", "Move", "Travel"))
+
+    assert setup.rig.backend.actions_of("AXPress") == [travel]
+
+
+def test_nothing_is_pressed_when_the_list_does_not_take_focus() -> None:
+    setup = build()
+    table = setup.rig.root.children[0].children[1]
+    table.on_set["AXFocused"] = lambda _value: None
+
+    with pytest.raises(ActionNotVerifiedError, match="did not take the keyboard"):
+        setup.actions.press_menu(("Message", "Move", "Travel"))
+
+    assert setup.rig.backend.actions_of("AXPress") == []
+
+
+def test_the_menu_works_when_a_reminder_window_has_the_keyboard() -> None:
+    setup = build()
+    main = setup.rig.root.children[0]
+    main.attributes["AXMain"] = False
+    table = main.children[1]
+
+    def focus(value: object) -> None:
+        table.attributes["AXFocused"] = value is True and main.attributes["AXMain"] is True
+
+    table.on_set["AXFocused"] = focus
+
+    setup.actions.press_menu(("Message", "Move", "Travel"))
+
+    assert main.attributes["AXMain"] is True
+    assert len(setup.rig.backend.actions_of("AXPress")) == 1
+
+
+def test_a_focused_list_does_not_help_while_a_draft_window_owns_the_menus() -> None:
+    setup = build()
+    main = setup.rig.root.children[0]
+    main.attributes["AXMain"] = False
+    main.children[1].attributes["AXFocused"] = True
+
+    setup.actions.press_menu(("Message", "Move", "Travel"))
+
+    assert main.attributes["AXMain"] is True
+
+
+def test_nothing_is_pressed_while_another_window_keeps_the_menus() -> None:
+    setup = build()
+    main = setup.rig.root.children[0]
+    main.attributes["AXMain"] = False
+    main.on_set["AXMain"] = lambda _value: None
+
+    with pytest.raises(ActionNotVerifiedError, match="did not take the keyboard"):
+        setup.actions.press_menu(("Message", "Move", "Travel"))
+
+    assert setup.rig.backend.actions_of("AXPress") == []

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 from datetime import date
 
 import pytest
@@ -76,6 +77,7 @@ def test_tool_parameters_match_the_catalogue() -> None:
         "days",
         "include_canceled",
         "limit",
+        "offset",
     ]
     assert list(inspect.signature(tools.calendar_respond).parameters) == [
         "event",
@@ -83,6 +85,7 @@ def test_tool_parameters_match_the_catalogue() -> None:
         "notify",
         "comment",
         "dry_run",
+        "scope",
     ]
 
 
@@ -90,14 +93,44 @@ def test_tools_return_records_through_the_runner() -> None:
     rig = desk_rig()
     tools = tools_for(rig)
 
-    events = tools.calendar_events(start="2026-11-16")
+    listing = tools.calendar_events(start="2026-11-16")
+    events = listing["events"]
     details = tools.calendar_event(str(events[0]["id"]))
     dry = tools.calendar_respond(str(events[0]["id"]), "accept", dry_run=True)
 
+    assert (listing["total"], listing["truncated"], listing["next_offset"]) == (1, False, None)
+    assert (listing["start"], listing["end"]) == ("2026-11-16", "2026-11-16")
     assert events[0]["subject"] == "Project Atlas budget"
     assert events[0]["start"] == "2026-11-16T10:00:00+00:00"
     assert details["my_response"] == "not_responded"
     assert dry["ok"] is True and dry["verified"] is False
+
+
+def many_events(count: int, subject: str = "Sync") -> list[DeskEvent]:
+    return [DeskEvent(f"{subject} {number:03d}", MONDAY) for number in range(count)]
+
+
+def test_events_are_paged_with_an_offset() -> None:
+    tools = tools_for(calendar_rig(CalendarDesk(many_events(5))))
+
+    first = tools.calendar_events(start="2026-11-16", limit=3)
+    second = tools.calendar_events(start="2026-11-16", limit=3, offset=first["next_offset"])
+
+    assert (first["total"], len(first["events"]), first["truncated"]) == (5, 3, True)
+    assert first["next_offset"] == 3
+    assert [event["subject"] for event in second["events"]] == ["Sync 003", "Sync 004"]
+    assert (second["truncated"], second["next_offset"]) == (False, None)
+
+
+def test_a_long_listing_stays_under_the_result_size() -> None:
+    tools = tools_for(calendar_rig(CalendarDesk(many_events(200, "Long subject " * 20))))
+
+    listing = tools.calendar_events(start="2026-11-16", limit=300)
+
+    assert len(json.dumps(listing, ensure_ascii=False, indent=2)) < 45_000
+    assert listing["total"] == 200
+    assert listing["truncated"] is True
+    assert listing["next_offset"] == len(listing["events"])
 
 
 def test_errors_become_tool_errors() -> None:
@@ -107,10 +140,14 @@ def test_errors_become_tool_errors() -> None:
         tools.calendar_event("Project Atlas")
     with pytest.raises(ToolError, match="days"):
         tools.calendar_events(days=40)
+    with pytest.raises(ToolError, match="offset"):
+        tools.calendar_events(offset=-1)
+    with pytest.raises(ToolError, match="attendees_offset"):
+        tools.calendar_event("20261116-0123456789ab", attendees_offset=-1)
 
 
 def test_never_presses_join_or_chat() -> None:
-    for label in ("Join", "Chat with participants", "Join with an ID"):
+    for label in ("Join", "Chat", "Chat with participants", "Meet now", "Join with an ID"):
         with pytest.raises(ForbiddenActionError):
             refuse_unsafe(Node(role="AXButton", title=label))
 

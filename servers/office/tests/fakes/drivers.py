@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from functools import partial
 
 from fakes.ax_backend import FakeBackend, FakeProcesses
 from fakes.clock import FakeClock, fake_waiter
@@ -13,11 +14,13 @@ from fakes.teams_gateway import FakeTeamsGateway
 from fakes.trees import AppRig, app_rig, outlook_main_window
 from fakes.workspace import FakeWorkspace
 from office_mcp.features.outlook.driver import OutlookDriver
+from office_mcp.features.outlook.notices import Notices
 from office_mcp.features.outlook.rows import RefRegistry, RowFinder
 from office_mcp.features.teams.chats.opener import ChatOpener
 from office_mcp.features.teams.chats.service import ChatService
 from office_mcp.features.teams.driver import TeamsDriver
-from office_mcp.shared.ax import AccessMode
+from office_mcp.features.teams.ready import renew_tree
+from office_mcp.shared.ax import ENHANCED_INTERFACE, AccessMode
 from office_mcp.shared.focus import FocusPolicy, FrontHook
 from office_mcp.shared.menus import MenuBar, PopupMenus
 from office_mcp.shared.recipients import RecipientGuard
@@ -79,7 +82,7 @@ def fake_runtime(
 
 def outlook_rig(
     gateway: FakeOutlookGateway | None = None,
-    health: Callable[[], None] | None = None,
+    health: Callable[[], tuple[str, ...] | None] | None = None,
     workspace: FakeWorkspace | None = None,
 ) -> OutlookRig:
     rig = app_rig(outlook_main_window())
@@ -90,12 +93,12 @@ def outlook_rig(
     waiter = rig.app.waiter
     registry = RefRegistry()
     front = FrontHook()
+    notices = Notices()
     calls: list[str] = []
 
-    def check() -> None:
+    def check() -> tuple[str, ...]:
         calls.append("health")
-        if health is not None:
-            health()
+        return (health() or ()) if health is not None else ()
 
     driver = OutlookDriver(
         app=rig.app,
@@ -107,13 +110,23 @@ def outlook_rig(
         events=events,
         workspace=desk,
         waiter=waiter,
-        rows=RowFinder(fake, waiter, lambda: FAKE_TODAY, registry, front),
+        rows=RowFinder(fake, waiter, lambda: FAKE_TODAY, registry, front, notices),
         registry=registry,
         focus=NO_IDLE_WAIT,
         health=check,
         front=front,
+        notices=notices,
     )
     return OutlookRig(driver, fake, desk, events, rig, calls)
+
+
+def renew_on_reset(rig: AppRig, renew: Callable[[], None]) -> None:
+    def switched(value: object) -> None:
+        rig.root.attributes[ENHANCED_INTERFACE] = value
+        if value is True:
+            renew()
+
+    rig.root.on_set[ENHANCED_INTERFACE] = switched
 
 
 def teams_rig(gateway: FakeTeamsGateway, workspace: FakeWorkspace | None = None) -> TeamsRig:
@@ -127,7 +140,7 @@ def teams_rig(gateway: FakeTeamsGateway, workspace: FakeWorkspace | None = None)
         app=rig.app,
         gateway=gateway,
         chats=chats,
-        opener=ChatOpener(gateway, chats, waiter),
+        opener=ChatOpener(gateway, chats, waiter, partial(renew_tree, rig.app, waiter)),
         text=TextWriter(rig.app, events, FakePasteboard(), waiter),
         workspace=desk,
         waiter=waiter,

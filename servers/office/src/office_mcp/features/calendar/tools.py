@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from office_mcp.features.calendar import descriptions
+from office_mcp.features.calendar.paging import checked_offset, events_record
 from office_mcp.features.calendar.rsvp import rsvp_request
 from office_mcp.features.calendar.service import CalendarService
 from office_mcp.shared.drafts import Channel
@@ -19,6 +20,7 @@ from office_mcp.shared.runner import SEND_BUDGET, Deadline, Lazy, Runner
 
 Record = dict[str, Any]
 Response = Literal["accept", "tentative", "decline"]
+ScopeName = Literal["occurrence", "series"]
 
 
 class CalendarTools:
@@ -70,17 +72,26 @@ class CalendarTools:
         days: int = 1,
         include_canceled: bool = False,
         limit: int = 100,
-    ) -> list[Record]:
-        def work(deadline: Deadline) -> list[Record]:
-            events = self._calendar.get().events(start, days, include_canceled, limit, deadline)
-            return [event.to_record() for event in events]
+        offset: int = 0,
+    ) -> Record:
+        def work(deadline: Deadline) -> Record:
+            calendar = self._calendar.get()
+            query = calendar.query(start, days, include_canceled, limit)
+            first = checked_offset(offset, "offset")
+            return events_record(calendar.listing(query, deadline), first)
 
         return self._runner.read(work)
 
-    def calendar_event(self, event: str) -> Record:
-        return self._runner.read(
-            lambda deadline: self._calendar.get().event(event, deadline).to_record()
-        )
+    def calendar_event(
+        self, event: str, notes_offset: int = 0, attendees_offset: int = 0
+    ) -> Record:
+        def work(deadline: Deadline) -> Record:
+            notes_from = checked_offset(notes_offset, "notes_offset")
+            people_from = checked_offset(attendees_offset, "attendees_offset")
+            details = self._calendar.get().event(event, deadline)
+            return details.to_record(notes_from, people_from)
+
+        return self._runner.read(work)
 
     def calendar_respond(
         self,
@@ -89,9 +100,10 @@ class CalendarTools:
         notify: bool = True,
         comment: str | None = None,
         dry_run: bool = False,
+        scope: ScopeName = "occurrence",
     ) -> Record:
         def work(deadline: Deadline) -> Record:
-            request = rsvp_request(event, response, notify, comment, dry_run)
+            request = rsvp_request(event, response, notify, comment, dry_run, scope)
             return self._calendar.get().respond(request, deadline).to_record()
 
         return self._runner.write(work, SEND_BUDGET)

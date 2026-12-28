@@ -5,8 +5,11 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 
 from office_mcp.features.outlook.actions.flags import Flagger, FlagState
-from office_mcp.features.outlook.actions.gateway import ActionsGateway
+from office_mcp.features.outlook.actions.gateway import ActionsGateway, CopyGateway
+from office_mcp.features.outlook.actions.items import detailed
+from office_mcp.features.outlook.actions.labels import TURNED_READ, Labeler, MarkChange
 from office_mcp.features.outlook.actions.move import (
+    COPY_UNSURE,
     Destination,
     FolderDestination,
     Mover,
@@ -15,13 +18,24 @@ from office_mcp.features.outlook.actions.move import (
     same_folder,
 )
 from office_mcp.features.outlook.actions.neighbors import UnreadKeeper
+from office_mcp.features.outlook.actions.snooze import Snoozer, SnoozeUntil
 from office_mcp.features.outlook.actions.watch import RowWatch, Target, is_unread
+from office_mcp.features.outlook.folders.service import FolderService
 from office_mcp.features.outlook.gateway import OutlookGateway
-from office_mcp.features.outlook.listing import parse_folders
-from office_mcp.features.outlook.models import Folder
-from office_mcp.features.outlook.rows import KEYS_ONLY, RowFinder, SearchLocator, is_key
+from office_mcp.features.outlook.listing import parse_folders, shared_key
+from office_mcp.features.outlook.models import Folder, Row
+from office_mcp.features.outlook.notices import Notices
+from office_mcp.features.outlook.place import mail_title, selected_folder_path
+from office_mcp.features.outlook.rows import (
+    KEYS_ONLY,
+    FolderLocator,
+    Locator,
+    RowFinder,
+    SearchLocator,
+    is_key,
+)
 from office_mcp.features.outlook.view import button_titled
-from office_mcp.features.outlook.window import OutlookMode, folder_from_title
+from office_mcp.features.outlook.window import OutlookMode
 from office_mcp.shared.errors import (
     AccessibilityError,
     ActionNotVerifiedError,
@@ -34,6 +48,7 @@ from office_mcp.shared.errors import (
     OutlookUnavailableError,
     SessionUnavailableError,
     TargetError,
+    ToolDisabledError,
     error_text,
 )
 from office_mcp.shared.events import Key, Modifier, Shortcut
@@ -52,12 +67,23 @@ ARCHIVE_MENU = ("Message", "Archive")
 ARCHIVE_SHORTCUT = Shortcut(Key.E, Modifier.CONTROL)
 DELETE_MENU = ("Edit", "Delete")
 DELETE_SHORTCUT = Shortcut(Key.DELETE, Modifier.COMMAND)
+ROW_ARCHIVED = "archived with the row action"
 ROW_ARCHIVE_UNVERIFIED = (
     "the Archive row action was pressed but the row is still listed, so it was not pressed "
     "again; not verified, check Archive"
 )
 ALERT_WAIT = 5.0
+ARRIVAL_WAIT = 4.0
+KEPT_UNREAD = "it was found there and is unread, as before"
+ARRIVED_READ = (
+    "it left the list, but it was unread before and could not be confirmed as unread in the new "
+    "folder"
+)
 CANCEL = "Cancel"
+NO_FOLDER_CHANGES = "changing folders is not available here"
+COPY_REFUSED = "a copy can go to a mail folder, but not to Focused, Other or Deleted Items"
+COPY_SCAN_ROWS = 200
+NOT_LISTED = "it is not in the list any more, so read or unread was not changed"
 PERMANENT = "permanent"
 PROTECTED_FOLDERS = frozenset({"deleted items", "recoverable items"})
 PATH_SEPARATOR = "/"
@@ -134,7 +160,12 @@ class ActionsService:
         scopes: ScopeFactory,
         waiter: Waiter,
         today: Callable[[], date],
+        notices: Notices | None = None,
+        copies: CopyGateway | None = None,
+        folders: FolderService | None = None,
     ) -> None:
+        self._folder_service = folders
+        self._notices = notices if notices is not None else Notices()
         self._outlook = outlook
         self._gateway = gateway
         self._rows = rows
@@ -143,7 +174,9 @@ class ActionsService:
         self._watch = RowWatch(outlook, waiter, today)
         self._keeper = UnreadKeeper(outlook, gateway, self._watch)
         self._flagger = Flagger(outlook, gateway, self._watch, self._keeper)
-        self._mover = Mover(gateway, waiter, outlook.account)
+        self._labeler = Labeler(outlook, gateway, self._watch, self._keeper)
+        self._mover = Mover(gateway, waiter, outlook.account, copies)
+        self._snoozer = Snoozer(gateway, rows, waiter, self._relocate)
 
     def archive(self, refs: Sequence[str], folder: str | None, deadline: Deadline) -> ActionResult:
         return self._batch("archive", refs, folder, deadline, lambda _scope: self._archive)
@@ -174,6 +207,47 @@ class ActionsService:
             action, refs, folder, deadline, lambda _scope: lambda _s, item: self._mark(item, read)
         )
 
+    def change(
+        self, refs: Sequence[str], change: MarkChange, folder: str | None, deadline: Deadline
+    ) -> ActionResult:
+        change.require_valid()
+        if not change.labels and change.read is not None:
+            return self.mark(refs, change.read, folder, deadline)
+        return self._batch(
+            "mark",
+            refs,
+            folder,
+            deadline,
+            lambda _scope: lambda _s, item: self._change(item, change),
+        )
+
+    def copy(
+        self, refs: Sequence[str], destination: str, folder: str | None, deadline: Deadline
+    ) -> ActionResult:
+        chosen: list[FolderDestination] = []
+
+        def prepare(_scope: UiScope) -> ItemAction:
+            folders = self._folders()
+            target = resolve_destination(destination, folders)
+            if isinstance(target, TabDestination) or is_protected_folder(target.path, folders):
+                raise TargetError(COPY_REFUSED)
+            chosen.append(target)
+            return lambda scope, item: self._copy(scope, item, target)
+
+        result = self._batch("copy", refs, folder, deadline, prepare)
+        return replace(result, extra={"destination": chosen[0].label})
+
+    def snooze(
+        self, refs: Sequence[str], until: SnoozeUntil, folder: str | None, deadline: Deadline
+    ) -> ActionResult:
+        return self._batch(
+            "snooze",
+            refs,
+            folder,
+            deadline,
+            lambda _scope: lambda _s, item: self._snoozer.apply(item, until),
+        )
+
     def flag(
         self, refs: Sequence[str], state: FlagState, folder: str | None, deadline: Deadline
     ) -> ActionResult:
@@ -195,33 +269,36 @@ class ActionsService:
     ) -> ActionResult:
         keys = validated_keys(refs)
         log = BatchLog()
+        self._notices.take()
         with self._scopes(FOREGROUND) as scope:
             handle = prepare(scope)
-            for position, key in enumerate(keys):
+            targets = [(key, self._rows.places_for(key, folder)) for key in keys]
+            for position, (key, places) in enumerate(targets):
                 if deadline.expired():
                     log.skipped.extend(keys[position:])
                     break
-                log.items.append(self._run_item(scope, key, folder, handle, log))
+                log.items.append(self._run_item(scope, key, places, handle, log))
         return ActionResult(
             action=action,
             items=tuple(log.items),
             skipped=tuple(log.skipped),
             focus=scope.focus,
+            notes=self._notices.take(),
         )
 
     def _run_item(
         self,
         scope: UiScope,
         key: str,
-        folder: str | None,
+        places: Sequence[Locator],
         handle: ItemAction,
         log: BatchLog,
     ) -> ItemResult:
         try:
             scope.ensure_front()
-            locator = self._rows.locator_for(key, folder)
-            row = self._rows.refresh(key, locator)
-            result = handle(scope, Target(key, locator, row))
+            locator, row = self._rows.locate(key, places)
+            self._watch.follow(row)
+            result = replace(handle(scope, Target(row.summary.key, locator, row)), ref=key)
         except ABORTING as error:
             error.add_note(done_note(log.items))
             raise
@@ -231,10 +308,16 @@ class ActionsService:
 
     def _archive(self, scope: UiScope, target: Target) -> ItemResult:
         if ARCHIVE not in self._outlook.row_actions(target.row.node):
-            return self._relocate(target, ARCHIVE_FOLDER, self._menu_archive)
+            result = self._relocate(target, ARCHIVE_FOLDER, self._menu_archive)
+            return self._unread_on_arrival(target, result, ARCHIVE_FOLDER)
+        place = self._watch.place_of(target.row)
         self._outlook.perform_row_action(target.row.node, ARCHIVE)
-        if self._watch.wait_gone(target.key):
-            return moved(target, ARCHIVE_FOLDER, "archived with the row action")
+        if self._watch.wait_left(place):
+            return moved(
+                target, ARCHIVE_FOLDER, left_note("archived with the row action", ARCHIVE_FOLDER)
+            )
+        if self._watch.find(target.key) is None:
+            return moved(target, ARCHIVE_FOLDER, unsure_note(ARCHIVE_FOLDER), ok=False)
         return moved(target, ARCHIVE_FOLDER, ROW_ARCHIVE_UNVERIFIED, ok=False)
 
     def _menu_archive(self) -> str:
@@ -257,11 +340,14 @@ class ActionsService:
             raise ForbiddenActionError(
                 "the search result does not say which folder it is in, so it was not deleted"
             )
-        shown = ""
+        shown: tuple[str, ...] = ()
         if self._outlook.mode() is OutlookMode.MAIL:
-            shown = folder_from_title(self._outlook.window_title())
-        if any(is_protected_folder(name, folders) for name in (folder, shown) if name):
-            raise protected_error(folder or shown)
+            shown = (mail_title(self._outlook).folder, selected_folder_path(self._outlook))
+        protected = [
+            name for name in (folder, *shown) if name and is_protected_folder(name, folders)
+        ]
+        if protected:
+            raise protected_error(protected[0])
 
     def _press_delete(self, target: Target) -> str:
         self._gateway.press_menu(DELETE_MENU, DELETE_SHORTCUT)
@@ -306,9 +392,39 @@ class ActionsService:
     ) -> ItemResult:
         if same_folder(target.folder, destination):
             raise TargetError(f"it is already in {destination.label!r}")
-        return self._relocate(
+        result = self._relocate(
             target, destination.label, lambda: self._mover.to_folder(scope, destination)
         )
+        return self._unread_on_arrival(target, result, destination.label)
+
+    def _unread_on_arrival(self, target: Target, result: ItemResult, folder: str) -> ItemResult:
+        if not result.ok or not target.row.summary.unread:
+            return result
+        try:
+            kept = self._keep_unread_in(folder, shared_key(target.row.summary))
+        except OfficeError:
+            kept = False
+        note = KEPT_UNREAD if kept else ARRIVED_READ
+        return replace(result, detail=result.detail.replace(unopened(folder), note))
+
+    def _keep_unread_in(self, folder: str, key: str) -> bool:
+        row = self._waiter.until(lambda: self._arrived(folder, key), ARRIVAL_WAIT)
+        if row is None:
+            return False
+        self._watch.follow(row)
+        if row.summary.unread:
+            return True
+        kept = self._keeper.mark_unread(row)
+        self._outlook.deselect(row.node)
+        return kept
+
+    def _arrived(self, folder: str, key: str) -> Row | None:
+        place = FolderLocator(folder)
+        rows = self._rows.glance(place, lambda rows: has_key(rows, key))
+        found = next((row for row in rows if row.summary.key == key), None)
+        if found is not None:
+            self._rows.register(found, place)
+        return found
 
     def _relocate(self, target: Target, location: str, act: Callable[[], str]) -> ItemResult:
         watched = self._keeper.neighbors(target.key)
@@ -318,13 +434,83 @@ class ActionsService:
         elif not self._keeper.mark_unread(target.row):
             notes.append("it could not be kept unread")
         self._keeper.require_selected(target.row)
+        place = self._watch.place_of(target.row)
         done = act()
-        gone = self._watch.wait_gone(target.key)
+        left = self._watch.wait_left(place)
+        listed = not left and self._watch.find(target.key) is not None
         notes.extend(self._keeper.restore_neighbors(watched))
-        if not gone:
-            detail = "; ".join([f"still listed in {target.folder or 'the list'}", *notes])
-            return moved(target, location, detail, ok=False)
-        return moved(target, location, "; ".join([done, *notes]))
+        if left:
+            return moved(target, location, "; ".join([left_note(done, location), *notes]))
+        still = f"still listed in {target.folder or 'the list'}"
+        detail = still if listed else unsure_note(location)
+        return moved(target, location, "; ".join([detail, *notes]), ok=False)
+
+    def _change(self, target: Target, change: MarkChange) -> ItemResult:
+        item = self._labeler.apply(target, change)
+        if change.read is None:
+            return item
+        try:
+            shown = self._watch.find(target.key)
+            if shown is None:
+                return replace(item, verified=False, detail=f"{item.detail}; {NOT_LISTED}")
+            read = self._mark(replace(target, row=shown), change.read)
+        except ABORTING as error:
+            error.add_note(f"{target.label[:120]!r}: {item.detail}")
+            raise
+        except OfficeError as error:
+            detail = f"{item.detail}; read or unread failed: {error_text(error)}"
+            return replace(item, ok=False, verified=False, detail=detail)
+        return replace(
+            item,
+            ok=item.ok and read.ok,
+            verified=item.verified and read.verified,
+            detail=f"{item.detail}; {read.detail}",
+        )
+
+    def _copy(self, scope: UiScope, target: Target, destination: FolderDestination) -> ItemResult:
+        if same_folder(target.folder, destination):
+            raise TargetError(f"it is already in {destination.label!r}")
+        key = shared_key(target.row.summary)
+        unread = target.row.summary.unread
+        before = self._count_in(destination.label, key)
+        row = self._rows.refresh(target.key, target.locator)
+        self._keeper.select(row)
+        self._mover.copy_to_folder(scope, destination)
+        try:
+            return self._checked_copy(replace(target, row=row), destination, key, before, unread)
+        except ABORTING as error:
+            error.add_note(COPY_UNSURE)
+            raise
+        except OfficeError as error:
+            detail = f"{COPY_UNSURE} {error_text(error)}"
+            return detailed(moved(target, destination.label, detail, ok=False), copy_ref=None)
+
+    def _checked_copy(
+        self,
+        target: Target,
+        destination: FolderDestination,
+        key: str,
+        before: int,
+        unread: bool,
+    ) -> ItemResult:
+        row = target.row
+        stays = self._watch.find(target.key) is not None
+        kept = not unread or self._keeper.mark_unread(row)
+        self._outlook.deselect(row.node)
+        arrived = self._waiter.until(
+            lambda: self._count_in(destination.label, key) > before, ARRIVAL_WAIT
+        )
+        notes = [
+            copied_note(destination.label) if arrived and stays else COPY_UNSURE,
+            *(() if kept else (TURNED_READ,)),
+        ]
+        item = moved(target, destination.label, "; ".join(notes))
+        verified = arrived is True and stays
+        return detailed(replace(item, verified=verified), copy_ref=key if verified else None)
+
+    def _count_in(self, folder: str, key: str) -> int:
+        rows = self._rows.glance(FolderLocator(folder), lambda rows: len(rows) >= COPY_SCAN_ROWS)
+        return sum(1 for row in rows if shared_key(row.summary) == key)
 
     def _mark(self, target: Target, read: bool) -> ItemResult:
         summary = target.row.summary
@@ -343,8 +529,36 @@ class ActionsService:
         )
         return stayed(target, False, f"Outlook still shows it as {state}", ok=False)
 
+    def folders(self) -> FolderService:
+        if self._folder_service is None:
+            raise ToolDisabledError(NO_FOLDER_CHANGES)
+        return self._folder_service
+
     def _folders(self) -> list[Folder]:
         return parse_folders(self._outlook.folder_rows())
+
+
+def has_key(rows: Sequence[Row], key: str) -> bool:
+    return any(row.summary.key == key for row in rows)
+
+
+def left_note(done: str, location: str) -> str:
+    return f"{done}; {unopened(location)}"
+
+
+def copied_note(location: str) -> str:
+    return f"copied; to act on the copy pass its key together with folder {location!r}"
+
+
+def unopened(location: str) -> str:
+    return f"it left the list, {location!r} was not opened to check it"
+
+
+def unsure_note(location: str) -> str:
+    return (
+        "the action was pressed but the message list could not be read well enough to prove that "
+        f"it worked; check {location!r} before trying again"
+    )
 
 
 def failed(key: str, error: OfficeError) -> ItemResult:

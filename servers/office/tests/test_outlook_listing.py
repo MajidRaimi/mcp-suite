@@ -140,3 +140,49 @@ def test_twenty_four_hour_times_are_parsed_as_today() -> None:
     assert standup.meeting.endswith("from 11:00 to 11:30. No Conflicts")
     assert standup.preview == "Dear team, this is the daily standup"
     assert parsed[1].flags == ("has attachments",) and parsed[1].unread_count == 1
+
+
+def test_a_snoozed_mail_is_listed_with_the_day_it_returns() -> None:
+    line = (
+        "    2 messages, Alice Example, Harbor plan,    Snoozed, 29/12/2026,     Has reactions,   "
+        "See you then"
+    )
+
+    summary = parse_rows([Node(role="AXRow", description=line)], date(2026, 12, 28))[0].summary
+
+    assert (summary.title, summary.date) == ("Alice Example, Harbor plan", "2026-12-29")
+    assert (summary.message_count, summary.preview) == (2, "See you then")
+    assert {"snoozed", "has reactions"} <= set(summary.flags)
+
+
+def test_a_category_does_not_change_the_key() -> None:
+    plain = "  Alice Example, Harbor plan,   11:40,      See you then"
+    marked = "  Alice Example, Harbor plan,   11:40,      Categorized,  See you then"
+
+    first, second = (
+        parse_rows([Node(role="AXRow", description=line)], date(2026, 12, 28))[0].summary
+        for line in (plain, marked)
+    )
+
+    assert first.key == second.key
+    assert "categorized" in second.flags
+
+
+def test_pinning_a_returned_mail_does_not_change_its_key() -> None:
+    start = "    2 messages, Alice Example, Harbor plan,    Snoozed, 29/12/2026,"
+    opened = "  Expanded,  2 messages,  Harbor plan,    Snoozed, 29/12/2026,   Pinned,      "
+    part = "  Alice Example, Harbor plan,   11:40,        See you then"
+
+    plain, pinned, unfolded = (
+        parse_rows([Node(role="AXRow", description=line) for line in lines], date(2026, 12, 28))[
+            0
+        ].summary
+        for lines in (
+            [f"{start}     See you then"],
+            ["Pinned, Expanded", f"{start}   Pinned,     See you then"],
+            ["Pinned, Expanded", opened, part, part],
+        )
+    )
+
+    assert plain.key == pinned.key == unfolded.key
+    assert (plain.pinned, pinned.pinned, unfolded.preview) == (False, True, "See you then")

@@ -39,6 +39,20 @@ def test_find_skips_a_self_child() -> None:
     assert found == [field]
 
 
+def test_find_walks_a_loop_back_to_the_grandparent_once() -> None:
+    leaf = button("Send")
+    inner = element("AXGroup", leaf)
+    outer = element("AXGroup", inner)
+    inner.extra_children.append(outer)
+    leaf.extra_children.append(outer)
+    root = window("Main", outer)
+    rig = app_rig(root)
+
+    found = find_all(rig.app, root, lambda e: rig.app.text(e, "AXRole") == "AXButton")
+
+    assert found == [leaf]
+
+
 def test_find_all_respects_limit() -> None:
     root = window("Main", *(button(f"b{n}") for n in range(5)))
     rig = app_rig(root)

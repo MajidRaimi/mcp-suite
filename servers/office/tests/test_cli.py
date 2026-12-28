@@ -8,6 +8,8 @@ import pytest
 
 from office_mcp.cli import ALIASES, BOOTSTRAP, build_parser, command_name, main
 from office_mcp.container import all_specs, build_container
+from office_mcp.features.outlook.compose.options import Importance, Protection, Receipt
+from office_mcp.features.outlook.drafts.models import DraftKind
 from office_mcp.shared.settings import Settings
 
 
@@ -45,7 +47,7 @@ def parsed(*argv: str) -> dict[str, object]:
 def test_parser_has_a_command_for_every_spec(tmp_path: Path) -> None:
     names, commands = every_spec_parser(tmp_path)
 
-    assert len(names) == 35
+    assert len(names) == 53
     for name, command in zip(names, commands, strict=True):
         assert parsed(command, *required_arguments(name))["tool"] == name
 
@@ -65,8 +67,23 @@ def required_arguments(name: str) -> list[str]:
         "outlook_send": ["Project Atlas budget", "Hi", "--to", "jane@example.com"],
         "outlook_reply": ["0123456789ab", "Thanks"],
         "outlook_forward": ["0123456789ab", "--to", "jane@example.com"],
+        "outlook_draft_send": ["0123456789ab", "Atlas budget", "--to", "jane@example.com"],
+        "outlook_folder_set": ["Atlas"],
+        "outlook_snooze": ["tomorrow", "--refs", "0123456789ab"],
+        "outlook_react": ["0123456789ab"],
+        "outlook_settings": ["composing"],
+        "outlook_auto_reply_set": ["--no-enabled"],
+        "outlook_rule_set": ["Atlas mail"],
+        "outlook_sender_list": ["jane@example.com"],
+        "outlook_setting_set": ["desktop_alerts", "true"],
         "calendar_event": ["0123456789ab"],
         "calendar_respond": ["0123456789ab", "accept"],
+        "calendar_availability": ["2026-11-16", "2026-11-17", "--people", "jane@example.com"],
+        "calendar_create": ["Atlas kickoff", "2026-11-17T14:00", "2026-11-17T14:30"],
+        "calendar_update": ["20261116-0123456789ab"],
+        "calendar_cancel": ["20261116-0123456789ab"],
+        "people_search": ["Jane"],
+        "people_profile": ["jane@example.com"],
         "teams_read": ["Jane Doe"],
         "teams_search": ["atlas"],
         "teams_channel_read": ["Example Team", "General"],
@@ -116,6 +133,71 @@ def test_literal_parameters_refuse_other_values() -> None:
         parsed("outlook-conversations", "--view", "sideways")
     with pytest.raises(SystemExit):
         parsed("teams-react", "48:notes", "1700000000000", "thumbs")
+
+
+def test_words_that_became_optional_may_still_be_given_without_a_flag() -> None:
+    assert parsed("outlook-search", "budget", "--scope", "all")["query"] == "budget"
+    assert parsed("outlook-search", "--sender", "Jane")["query"] == ""
+    assert parsed("outlook-save-attachment", "0123456789ab", "plan.pdf")["name"] == "plan.pdf"
+    assert parsed("outlook-save-attachment", "0123456789ab")["name"] is None
+
+
+def test_choices_reach_the_tool_as_the_values_it_expects() -> None:
+    send = parsed(
+        "outlook-send",
+        "Atlas budget",
+        "Hi",
+        "--to",
+        "jane@example.com",
+        "--importance",
+        "high",
+        "--protection",
+        "do_not_forward",
+        "--receipts",
+        "read",
+        "--receipts",
+        "delivery",
+    )
+
+    assert send["importance"] is Importance.HIGH
+    assert send["protection"] is Protection.DO_NOT_FORWARD
+    assert send["receipts"] == [Receipt.READ, Receipt.DELIVERY]
+    assert parsed("outlook-draft-save")["kind"] is DraftKind.NEW
+    assert parsed("outlook-draft-save", "--kind", "reply_all")["kind"] is DraftKind.REPLY_ALL
+    with pytest.raises(SystemExit):
+        parsed("outlook-draft-save", "--kind", "letter")
+
+
+def test_a_rule_takes_its_parts_as_json_objects() -> None:
+    rule = parsed(
+        "outlook-rule-set",
+        "Atlas mail",
+        "--conditions",
+        '{"sender_includes": "jane@example.com", "has_attachment": true}',
+        "--actions",
+        '{"move_to": "Atlas"}',
+    )
+
+    assert rule["conditions"] == {"sender_includes": "jane@example.com", "has_attachment": True}
+    assert rule["actions"] == {"move_to": "Atlas"}
+    assert parsed("outlook-rule-set", "Atlas mail")["conditions"] is None
+
+
+@pytest.mark.parametrize("wrong", ["move_to=Atlas", '["Atlas"]', '{"move_to": 3}'])
+def test_a_rule_part_that_is_no_object_of_texts_and_switches_is_refused(wrong: str) -> None:
+    with pytest.raises(SystemExit):
+        parsed("outlook-rule-set", "Atlas mail", "--actions", wrong)
+
+
+def test_a_setting_value_is_a_switch_or_a_number() -> None:
+    def value(text: str) -> object:
+        return parsed("outlook-setting-set", "desktop_alerts", text)["value"]
+
+    assert value("true") is True
+    assert value("false") is False
+    assert value("15") == 15
+    with pytest.raises(SystemExit):
+        value("loud")
 
 
 def test_bootstrap_command_has_the_documented_defaults() -> None:

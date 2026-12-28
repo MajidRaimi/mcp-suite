@@ -6,16 +6,19 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from office_mcp.features.outlook.compose import descriptions as text
+from office_mcp.features.outlook.compose.attachments import MAX_FILES, MAX_NAME
+from office_mcp.features.outlook.compose.mails import ForwardMail, NewMail, ReplyMail
+from office_mcp.features.outlook.compose.options import (
+    MAX_SIGNATURE_NAME,
+    Importance,
+    MailOptions,
+    Protection,
+    Receipt,
+)
+from office_mcp.features.outlook.compose.planning import MAX_BODY, MAX_SUBJECT
 from office_mcp.features.outlook.compose.recipients import MAX_PER_FIELD
 from office_mcp.features.outlook.compose.sensitivity import MAX_LABEL, MAX_LEVELS
-from office_mcp.features.outlook.compose.service import (
-    MAX_BODY,
-    MAX_SUBJECT,
-    ComposeService,
-    ForwardMail,
-    NewMail,
-    ReplyMail,
-)
+from office_mcp.features.outlook.compose.service import ComposeService
 from office_mcp.shared.drafts import Channel
 from office_mcp.shared.owner import Owner
 from office_mcp.shared.registry import (
@@ -38,6 +41,11 @@ Key = Annotated[str, Field(min_length=12, max_length=12)]
 FolderHint = Annotated[str | None, Field(max_length=256)]
 SensitivityLabel = Annotated[str, Field(min_length=1, max_length=MAX_LABEL)]
 Sensitivity = Annotated[list[SensitivityLabel] | None, Field(min_length=1, max_length=MAX_LEVELS)]
+FileName = Annotated[str, Field(min_length=1, max_length=MAX_NAME)]
+Attachments = Annotated[list[FileName] | None, Field(max_length=MAX_FILES)]
+Receipts = Annotated[list[Receipt] | None, Field(max_length=len(Receipt))]
+SendAt = Annotated[str | None, Field(max_length=40)]
+SignatureName = Annotated[str | None, Field(max_length=MAX_SIGNATURE_NAME)]
 Work = Callable[[ComposeService, Deadline], SendResult]
 
 
@@ -65,6 +73,12 @@ class ComposeTools:
         allow_duplicate: bool = False,
         dry_run: bool = False,
         sensitivity: Sensitivity = None,
+        attachments: Attachments = None,
+        importance: Importance | None = None,
+        receipts: Receipts = None,
+        protection: Protection | None = None,
+        send_at: SendAt = None,
+        signature: SignatureName = None,
     ) -> Record:
         mail = NewMail(
             to=tuple(to),
@@ -76,6 +90,7 @@ class ComposeTools:
             allow_duplicate=allow_duplicate,
             dry_run=dry_run,
             sensitivity=tuple(sensitivity or ()),
+            options=mail_options(attachments, importance, receipts, protection, send_at, signature),
         )
         return self._send(lambda service, deadline: service.send(mail, deadline))
 
@@ -91,6 +106,12 @@ class ComposeTools:
         allow_duplicate: bool = False,
         dry_run: bool = False,
         sensitivity: Sensitivity = None,
+        attachments: Attachments = None,
+        importance: Importance | None = None,
+        receipts: Receipts = None,
+        protection: Protection | None = None,
+        send_at: SendAt = None,
+        signature: SignatureName = None,
     ) -> Record:
         mail = ReplyMail(
             key=ref,
@@ -103,6 +124,7 @@ class ComposeTools:
             allow_duplicate=allow_duplicate,
             dry_run=dry_run,
             sensitivity=tuple(sensitivity or ()),
+            options=mail_options(attachments, importance, receipts, protection, send_at, signature),
         )
         return self._send(lambda service, deadline: service.reply(mail, deadline))
 
@@ -117,6 +139,13 @@ class ComposeTools:
         allow_duplicate: bool = False,
         dry_run: bool = False,
         sensitivity: Sensitivity = None,
+        attachments: Attachments = None,
+        importance: Importance | None = None,
+        receipts: Receipts = None,
+        protection: Protection | None = None,
+        send_at: SendAt = None,
+        signature: SignatureName = None,
+        as_attachment: bool = False,
     ) -> Record:
         mail = ForwardMail(
             key=ref,
@@ -128,10 +157,17 @@ class ComposeTools:
             allow_duplicate=allow_duplicate,
             dry_run=dry_run,
             sensitivity=tuple(sensitivity or ()),
+            options=mail_options(attachments, importance, receipts, protection, send_at, signature),
+            as_attachment=as_attachment,
         )
         return self._send(lambda service, deadline: service.forward(mail, deadline))
 
-    def outlook_undo_send(self) -> Record:
+    def outlook_undo_send(self, ref: Key | None = None) -> Record:
+        if ref is not None:
+            return self._runner.write(
+                lambda _deadline: self._compose.get().cancel_scheduled(ref).to_record(),
+                WRITE_BUDGET,
+            )
         return self._runner.write(
             lambda _deadline: self._compose.get().undo_send().to_record(), WRITE_BUDGET
         )
@@ -154,6 +190,24 @@ class ComposeTools:
         return self._runner.write(
             lambda deadline: work(self._compose.get(), deadline).to_record(), SEND_BUDGET
         )
+
+
+def mail_options(
+    attachments: list[str] | None,
+    importance: Importance | None,
+    receipts: list[Receipt] | None,
+    protection: Protection | None,
+    send_at: str | None,
+    signature: str | None,
+) -> MailOptions:
+    return MailOptions(
+        attachments=tuple(attachments or ()),
+        importance=importance,
+        receipts=tuple(receipts or ()),
+        protection=protection,
+        signature=signature or "",
+        send_at=send_at or "",
+    )
 
 
 def send_spec(

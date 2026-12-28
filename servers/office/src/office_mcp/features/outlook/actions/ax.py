@@ -4,6 +4,7 @@ from collections.abc import Callable
 
 from office_mcp.features.outlook.actions.gateway import MoveSheet, MoveTarget
 from office_mcp.features.outlook.actions.move import require_first
+from office_mcp.features.outlook.keyboard import has_keyboard, is_main, make_main, take_keyboard
 from office_mcp.features.outlook.window import OutlookWindow, classify_window
 from office_mcp.shared.ax import AxApp, as_bool, as_sequence
 from office_mcp.shared.errors import (
@@ -24,6 +25,9 @@ MESSAGE_LIST = "Message List"
 SEARCH_FIELD = "Search"
 SEARCH_BOX = "search box"
 MOVE_BUTTON = "Move"
+COPY_BUTTON = "Copy"
+COPY_TO_FOLDER = ("Message", "Move", "Copy to Folder...")
+COPY_TO_FOLDER_SHORTCUT = Shortcut(Key.C, Modifier.COMMAND | Modifier.SHIFT)
 CANCEL_BUTTON = "Cancel"
 CHOOSE_FOLDER = ("Message", "Move", "Choose Folder...")
 CHOOSE_FOLDER_SHORTCUT = Shortcut(Key.M, Modifier.COMMAND | Modifier.SHIFT)
@@ -32,6 +36,9 @@ TABLE_DEPTH = 30
 SHEET_DEPTH = 12
 SHEET_WAIT = 5.0
 FILTER_WAIT = 3.0
+KEYBOARD_WAIT = 1.0
+MENU_WAIT = 2.5
+LIST_NOT_FOCUSED = "the Outlook message list did not take the keyboard, so nothing was changed"
 
 
 def parse_target(description: str) -> MoveTarget | None:
@@ -59,7 +66,21 @@ class AxActions:
         self._waiter = waiter
 
     def press_menu(self, path: tuple[str, ...], shortcut: Shortcut | None = None) -> None:
+        self._focus_list()
+        self._waiter.until(lambda: self._menus.entry(path, shortcut).enabled, MENU_WAIT)
         self._menus.press(path, shortcut)
+
+    def _focus_list(self) -> None:
+        table = self._message_list()
+        window = self._main()
+        if table is None:
+            return make_main(self._app, window, LIST_NOT_FOCUSED)
+        if is_main(self._app, window) and has_keyboard(self._app, table):
+            return None
+        return take_keyboard(self._app, window, table, LIST_NOT_FOCUSED)
+
+    def _message_list(self) -> object | None:
+        return find(self._app, self._main(), self._is_message_list, TABLE_DEPTH, self._is_search)
 
     def menu_titles(self, path: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(
@@ -69,7 +90,7 @@ class AxActions:
         )
 
     def open_row_menu(self) -> Node:
-        table = find(self._app, self._main(), self._is_message_list, TABLE_DEPTH, self._is_search)
+        table = self._message_list()
         if table is None:
             raise ElementNotFoundError("the Outlook message list was not found")
         return self._popups.open(table, "AXShowMenu")
@@ -84,7 +105,16 @@ class AxActions:
         self._popups.close(menu)
 
     def open_move_sheet(self) -> MoveSheet:
-        self._menus.press(CHOOSE_FOLDER, CHOOSE_FOLDER_SHORTCUT)
+        return self._open_sheet(CHOOSE_FOLDER, CHOOSE_FOLDER_SHORTCUT)
+
+    def open_copy_sheet(self) -> MoveSheet:
+        return self._open_sheet(COPY_TO_FOLDER, COPY_TO_FOLDER_SHORTCUT)
+
+    def _open_sheet(self, path: tuple[str, ...], shortcut: Shortcut) -> MoveSheet:
+        self._menus.press(path, shortcut)
+        return self.opened_sheet()
+
+    def opened_sheet(self) -> MoveSheet:
         sheet = self._waiter.require(
             self._find_sheet,
             lambda: UiTimeoutError("the Move sheet did not open"),
@@ -111,13 +141,40 @@ class AxActions:
         require_first(target, descriptions)
         box = self._require(sheet.handle, self._is_search_box, "the Move sheet search box")
         self._app.set_attribute(box, "AXFocused", True)
+        self._waiter.require(
+            lambda: as_bool(self._app.attribute(box, "AXFocused")) is True,
+            lambda: ActionNotVerifiedError(
+                "the Move sheet search box did not take the keyboard, so no key was pressed and "
+                "nothing was moved"
+            ),
+            KEYBOARD_WAIT,
+        )
         pid = self._app.require_pid()
         for _ in descriptions:
             self._events.press(pid, Shortcut(Key.UP))
+        self._refuse_other_choice(sheet, target)
+
+    def _refuse_other_choice(self, sheet: MoveSheet, target: MoveTarget) -> None:
+        chosen = [
+            self._description(group)
+            for group in self._groups(sheet.handle)
+            if as_bool(self._app.attribute(group, "AXSelected")) is True
+        ]
+        if any(description != target.description for description in chosen):
+            raise ActionNotVerifiedError(
+                f"the Move sheet marks {chosen[0]!r} and not {target.description!r}, so nothing "
+                "was moved"
+            )
 
     def confirm_move(self, sheet: MoveSheet) -> None:
-        button = self._require(sheet.handle, self._button(MOVE_BUTTON), "the Move button")
-        self._app.perform(button, "AXPress", MOVE_BUTTON)
+        self._confirm(sheet, MOVE_BUTTON)
+
+    def confirm_copy(self, sheet: MoveSheet) -> None:
+        self._confirm(sheet, COPY_BUTTON)
+
+    def _confirm(self, sheet: MoveSheet, title: str) -> None:
+        button = self._require(sheet.handle, self._button(title), f"the {title} button")
+        self._app.perform(button, "AXPress", title)
 
     def cancel_move(self, sheet: MoveSheet) -> None:
         button = self._require(sheet.handle, self._button(CANCEL_BUTTON), "the Cancel button")

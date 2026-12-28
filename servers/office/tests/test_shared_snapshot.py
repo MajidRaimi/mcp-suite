@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from fakes.ax_backend import FakeElement, element
-from fakes.trees import app_rig, window
+from fakes.ax_backend import FakeBackend, FakeElement, FakeProcesses, as_element, element
+from fakes.clock import fake_waiter
+from fakes.trees import TEST_APP_NAME, TEST_BUNDLE, TEST_PID, app_rig, window
 
+from office_mcp.shared.ax import AxApp
 from office_mcp.shared.snapshot import Snapshotter
 
 
@@ -34,6 +36,51 @@ def test_child_equal_to_its_parent_is_skipped() -> None:
 
     roles = [node.role for node in snapshot.walk()]
     assert roles == ["AXWindow", "AXTextField", "AXButton"]
+
+
+def test_a_loop_back_to_any_ancestor_is_cut() -> None:
+    text = element("AXStaticText", AXValue="once")
+    inner = element("AXGroup", text)
+    middle = element("AXGroup", inner)
+    outer = element("AXGroup", middle)
+    inner.extra_children.extend([outer, middle])
+    rig = app_rig(window("Main", outer))
+
+    snapshot = rig.app.snapshot(outer)
+
+    assert sum(1 for _ in snapshot.walk()) == 4
+    assert snapshot.text() == "once"
+
+
+class EqualByNameBackend(FakeBackend):
+    def same(self, first: object, second: object) -> bool:
+        return as_element(first).attributes["name"] == as_element(second).attributes["name"]
+
+
+def test_a_loop_is_recognised_by_equality_and_not_by_identity_or_hash() -> None:
+    echo = element("AXGroup", element("AXStaticText", AXValue="echo", name="echo"), name="outer")
+    twin = element("AXGroup", element("AXStaticText", AXValue="twin", name="leaf"), name="twin")
+    outer = element("AXGroup", echo, twin, name="outer")
+    backend = EqualByNameBackend()
+    processes = FakeProcesses({TEST_BUNDLE: TEST_PID})
+    app = AxApp(backend, processes, TEST_BUNDLE, TEST_APP_NAME, fake_waiter())
+
+    snapshot = app.snapshot(outer)
+
+    assert snapshot.text() == "twin"
+
+
+def test_the_same_element_under_two_parents_is_kept_twice() -> None:
+    shared = element("AXStaticText", AXValue="shared")
+    left, right = element("AXGroup"), element("AXGroup")
+    left.extra_children.append(shared)
+    right.extra_children.append(shared)
+    root = window("Main", left, right)
+    rig = app_rig(root)
+
+    roles = [node.role for node in rig.app.snapshot(root).walk()]
+
+    assert roles.count("AXStaticText") == 2
 
 
 def test_depth_cap_stops_descent() -> None:

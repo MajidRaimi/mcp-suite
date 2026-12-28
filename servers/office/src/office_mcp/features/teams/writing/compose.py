@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from office_mcp.features.teams.gateway import TeamsGateway
 from office_mcp.features.teams.messages.parse import message_pane
+from office_mcp.features.teams.writing.paragraphs import with_blank_lines
 from office_mcp.shared.drafts import written_exactly
 from office_mcp.shared.errors import (
     ComposeBusyError,
@@ -102,7 +103,8 @@ class ComposeBox:
         return boxes[0]
 
     def read(self, box: Node) -> str:
-        return self._text.read(self._gateway.element(box), placeholder_of(box))
+        value = self._value(box)
+        return with_blank_lines(self._gateway.look(box), value) if "\n" in value else value
 
     def require_empty(self, box: Node) -> None:
         if self.read(box).strip():
@@ -115,16 +117,18 @@ class ComposeBox:
         self, box: Node, quote: str, inserted: str, still_valid: Callable[[], bool]
     ) -> bool:
         try:
-            value = self.read(box)
-            remainder = strip_quote(value, quote)
+            remainder = strip_quote(self.read(box), quote)
             ours = written_exactly(inserted, remainder) or (bool(quote) and not remainder.strip())
             if not ours:
                 return False
             return self._text.clear_with_keys(
-                self._gateway.element(box), value, still_valid, placeholder_of(box)
+                self._gateway.element(box), self._value(box), still_valid, placeholder_of(box)
             )
         except OfficeError:
             return False
+
+    def _value(self, box: Node) -> str:
+        return self._text.read(self._gateway.element(box), placeholder_of(box))
 
     def is_clear(self, box: Node) -> bool:
         try:

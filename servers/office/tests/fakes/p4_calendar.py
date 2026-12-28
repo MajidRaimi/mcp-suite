@@ -7,11 +7,14 @@ from fakes.drivers import NO_IDLE_WAIT
 from fakes.events import RecordingEvents
 from fakes.guard import RecordingGuard
 from fakes.pasteboard import FakePasteboard
+from fakes.teams_gateway import same_node
 from fakes.trees import AppRig, app_rig
 from fakes.workspace import FakeWorkspace
 from office_mcp.features.calendar.ax import AxCalendar
+from office_mcp.features.calendar.forms import refuse_typed_work
 from office_mcp.features.calendar.locations import EventLocations
 from office_mcp.features.calendar.models import MyResponse
+from office_mcp.features.calendar.parse import parse_event_title
 from office_mcp.features.calendar.service import CalendarDeps, CalendarService
 from office_mcp.features.teams.chats.opener import ChatOpener
 from office_mcp.features.teams.chats.service import ChatService
@@ -70,6 +73,10 @@ def range_label(first: date, last: date) -> str:
     return f"{start}\u2013{last.day}, {last.year}"
 
 
+def clock_text(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
 @dataclass
 class DeskEvent:
     subject: str
@@ -82,6 +89,7 @@ class DeskEvent:
     response: MyResponse = MyResponse.NOT_RESPONDED
     invited: bool = True
     notes: str = "Agenda: review the numbers."
+    odd_time: str = ""
 
     def title(self) -> str:
         parts = [self.subject, self.hours, long_date(self.day)]
@@ -92,6 +100,20 @@ class DeskEvent:
             parts.append("Recurring event")
         return ", ".join(parts)
 
+    def card_time(self) -> str:
+        if self.odd_time:
+            return self.odd_time
+        shown = parse_event_title(self.title())
+        assert shown is not None
+        first = f"{shown.day:%a %m/%d/%Y}"
+        if shown.start_minutes is None or shown.end_minutes is None:
+            last = shown.end_day - timedelta(days=1)
+            return f"{first} (All day)" if last == shown.day else f"{first} to {last:%a %m/%d/%Y}"
+        start, end = clock_text(shown.start_minutes), clock_text(shown.end_minutes)
+        if shown.end_day == shown.day:
+            return f"{first} {start} - {end}"
+        return f"{first}, {start} to {shown.end_day:%a %m/%d/%Y}, {end}"
+
 
 @dataclass
 class CalendarDesk:
@@ -100,6 +122,11 @@ class CalendarDesk:
     view: str = WORK_WEEK
     week_first: date = field(default_factory=lambda: week_start(TODAY))
     peek_for: int | None = None
+    opens_instead: int | None = None
+    cards_stuck: bool = False
+    escape_frees_cards: bool = True
+    renaming: str = ""
+    returning: str = ""
     view_menu: bool = False
     more_menu: bool = False
     series_menu: bool = False
@@ -121,6 +148,9 @@ class CalendarDesk:
         if self.view == WORK_WEEK:
             return self.week_first + timedelta(days=1), self.week_first + timedelta(days=5)
         return self.week_first, self.week_first + timedelta(days=6)
+
+    def look(self, node: Node) -> Node:
+        return same_node(self.snapshot(), node)
 
     def snapshot(self) -> Node:
         self.snapshots += 1
@@ -182,7 +212,7 @@ class CalendarDesk:
             ),
         )
         buttons = tuple(
-            Node(role="AXButton", title=event.title(), handle=f"event:{index}")
+            self.event_node(event, f"event:{index}")
             for index, event in enumerate(self.events)
             if first <= event.day <= last
         )
@@ -208,9 +238,7 @@ class CalendarDesk:
             group("Title", event.subject, Node(role="AXButton", title="View event", handle="view")),
             Node(role="AXButton", title="Join", handle="join"),
             Node(role="AXButton", title="Chat with participants", handle="chat"),
-            group(
-                "Time", "Mon 11/16/2026 10:00 - 10:30", *(("Series",) if event.recurring else ())
-            ),
+            group("Time", event.card_time(), *(("Series",) if event.recurring else ())),
             group("Location", event.location),
             Node(
                 role="AXPopUpButton",
@@ -262,10 +290,26 @@ class CalendarDesk:
             self.switch(handle.removeprefix("rail:"))
         elif handle.startswith("view:"):
             self.view, self.view_menu = handle.removeprefix("view:"), False
+        elif handle.startswith("event:") and self.cards_stuck:
+            self.renaming = handle
         elif handle.startswith("event:"):
             self.peek_for = int(handle.removeprefix("event:"))
+            if self.opens_instead is not None:
+                self.peek_for = self.opens_instead
         else:
             self.press_control(handle)
+
+    def leave_title_box(self) -> None:
+        self.returning, self.renaming = self.renaming, ""
+        self.cards_stuck = self.cards_stuck and not self.escape_frees_cards
+
+    def event_node(self, event: DeskEvent, handle: str) -> Node:
+        if handle == self.renaming:
+            return Node(role="AXTextField", value=event.title(), handle="title-box")
+        if handle == self.returning:
+            self.returning = ""
+            return Node(role="AXGroup")
+        return Node(role="AXButton", title=event.title(), handle=handle)
 
     def press_control(self, handle: str) -> None:
         steps = {"prev": -7, "next": 7}
@@ -329,11 +373,18 @@ class CalendarDesk:
         self.keys.append(shortcut)
         if shortcut.key is Key.ESCAPE:
             self.peek_for = None
+            self.leave_title_box()
 
     def element(self, node: Node) -> object:
         if node.handle is None:
             raise ElementNotFoundError("no handle")
         return node.handle
+
+    def expanded(self, node: Node) -> bool | None:
+        return None
+
+    def pressable(self, node: Node) -> bool:
+        return True
 
 
 class DeskText:
@@ -347,19 +398,15 @@ class DeskText:
         value = self.desk.message if element == "message" else ""
         return "" if placeholder and value == placeholder else value
 
-    def write(
-        self, element: object, text: str, at_start: bool = False, placeholder: str = ""
-    ) -> None:
-        self.writes.append(text)
+    def set_value(self, element: object, text: str) -> None:
+        shown = self.typo or text
+        if not text:
+            self.cleared.append(self.read(element))
+            shown = ""
+        else:
+            self.writes.append(text)
         if element == "message":
-            self.desk.message = self.desk.message + (self.typo or text)
-
-    def clear_exact(self, element: object, inserted: str, placeholder: str = "") -> bool:
-        if self.read(element, placeholder) != inserted:
-            return False
-        self.cleared.append(inserted)
-        self.desk.message = ""
-        return True
+            self.desk.message = shown
 
 
 def menu(name: str, *titles: str) -> Node:
@@ -418,6 +465,7 @@ def calendar_rig(
         waiter=waiter,
         zone=UTC,
         focus=NO_IDLE_WAIT,
+        refuse_unfinished=refuse_typed_work,
     )
     deps = CalendarDeps(
         gateway=AxCalendar(desk, desk_text, waiter),

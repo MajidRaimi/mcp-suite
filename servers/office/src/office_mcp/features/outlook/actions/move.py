@@ -3,7 +3,12 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from office_mcp.features.outlook.actions.gateway import ActionsGateway, MoveSheet, MoveTarget
+from office_mcp.features.outlook.actions.gateway import (
+    ActionsGateway,
+    CopyGateway,
+    MoveSheet,
+    MoveTarget,
+)
 from office_mcp.features.outlook.models import Folder
 from office_mcp.features.outlook.window import FocusedTab
 from office_mcp.shared.errors import (
@@ -12,6 +17,7 @@ from office_mcp.shared.errors import (
     TargetError,
     TargetNotFoundError,
     UiTimeoutError,
+    error_text,
 )
 from office_mcp.shared.events import Key, Modifier, Shortcut
 from office_mcp.shared.scope import UiScope
@@ -23,6 +29,13 @@ SHEET_ITEMS = frozenset({"choose folder...", "copy to folder..."})
 LOCAL_ACCOUNT = "on my computer"
 SHEET_CLOSE_WAIT = 5.0
 MAX_LISTED = 12
+MOVE_UNSURE = (
+    "the Move sheet did not close after Move was pressed, so the move is not verified; check "
+    "both folders before trying again"
+)
+NO_COPY = "copying is not available here"
+COPY_UNSURE = "There may be a copy in the target folder. Look there before copying again."
+FOLDER_UNSURE = "The folder may have changed. Check outlook_folders before trying again."
 CANCEL_SHEET = "cancel the Move sheet"
 TAB_PATHS: dict[FocusedTab, tuple[tuple[str, ...], Shortcut]] = {
     FocusedTab.FOCUSED: (("Message", "Move to Focused"), Shortcut(Key.F, Modifier.OPTION)),
@@ -115,8 +128,13 @@ def recent_items(titles: Sequence[str], folder: str) -> list[str]:
 
 class Mover:
     def __init__(
-        self, gateway: ActionsGateway, waiter: Waiter, account: Callable[[], str | None]
+        self,
+        gateway: ActionsGateway,
+        waiter: Waiter,
+        account: Callable[[], str | None],
+        copies: CopyGateway | None = None,
     ) -> None:
+        self._copies = copies
         self._gateway = gateway
         self._waiter = waiter
         self._account = account
@@ -131,20 +149,51 @@ class Mover:
         if destination.unique_name and len(recent) == 1:
             self._gateway.press_menu((*MOVE_MENU, recent[0]))
             return f"moved to {destination.label} with the recent folders in the Move menu"
-        sheet = self._gateway.open_move_sheet()
+        self._finish(
+            scope,
+            self._gateway.open_move_sheet(),
+            destination,
+            self._gateway.confirm_move,
+            MOVE_UNSURE,
+        )
+        return f"moved to {destination.label} with the Move sheet"
+
+    def copy_to_folder(self, scope: UiScope, destination: FolderDestination) -> None:
+        copies = self._require_copies()
+        sheet = copies.open_copy_sheet()
+        self._finish(scope, sheet, destination, copies.confirm_copy, COPY_UNSURE)
+
+    def finish_folder_move(self, scope: UiScope, destination: FolderDestination) -> None:
+        sheet = self._require_copies().opened_sheet()
+        self._finish(scope, sheet, destination, self._gateway.confirm_move, FOLDER_UNSURE)
+
+    def _require_copies(self) -> CopyGateway:
+        if self._copies is None:
+            raise TargetError(NO_COPY)
+        return self._copies
+
+    def _finish(
+        self,
+        scope: UiScope,
+        sheet: MoveSheet,
+        destination: FolderDestination,
+        confirm: Callable[[MoveSheet], None],
+        unsure: str,
+    ) -> None:
         scope.cleanup.push(CANCEL_SHEET, lambda: self._cancel(sheet))
         self._pick(sheet, destination)
         try:
-            self._gateway.confirm_move(sheet)
+            confirm(sheet)
             self._waiter.require(
                 lambda: not self._gateway.sheet_open(sheet),
-                lambda: UiTimeoutError("the Move sheet did not close after Move was pressed"),
+                lambda: UiTimeoutError(unsure),
                 SHEET_CLOSE_WAIT,
             )
         except OfficeError as error:
+            if unsure not in error_text(error):
+                error.add_note(unsure)
             self._abandon(sheet, error)
             raise
-        return f"moved to {destination.label} with the Move sheet"
 
     def _pick(self, sheet: MoveSheet, destination: FolderDestination) -> None:
         targets = self._gateway.filter_move_sheet(sheet, destination.name)

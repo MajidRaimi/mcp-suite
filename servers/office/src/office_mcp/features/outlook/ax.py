@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 
+from office_mcp.features.outlook.gateway import RowsEnough
+from office_mcp.features.outlook.health import is_status_text
+from office_mcp.features.outlook.keyboard import take_keyboard
+from office_mcp.features.outlook.listing import LOAD_MORE, clean
+from office_mcp.features.outlook.reading import HIDDEN_RECIPIENTS
 from office_mcp.features.outlook.rows import SearchScope, SearchState
 from office_mcp.features.outlook.suggestions import close_suggestions
 from office_mcp.features.outlook.window import (
@@ -14,9 +20,13 @@ from office_mcp.features.outlook.window import (
     detect_mode,
 )
 from office_mcp.shared.ax import AxApp, as_bool, as_int, as_sequence, custom_action_label
-from office_mcp.shared.errors import ElementNotFoundError, UiTimeoutError
+from office_mcp.shared.errors import (
+    ElementNotFoundError,
+    OfficeError,
+    UiTimeoutError,
+)
 from office_mcp.shared.events import InputEvents, Key, Shortcut
-from office_mcp.shared.menus import PopupMenus, refuse_forbidden
+from office_mcp.shared.menus import MenuBar, PopupMenus, refuse_forbidden
 from office_mcp.shared.node import Node
 from office_mcp.shared.tree import by_role_and_label, element_label, find, find_all
 from office_mcp.shared.windows import WindowLocator, WindowProbe
@@ -38,9 +48,25 @@ LEAVE_SECONDS = 3.0
 SEARCH_DEPTH = 30
 FIELD_DEPTH = 4
 POPOVER_DEPTH = 12
-STATUS_SCAN_DEPTH = 4
-STATUS_SCAN_SKIP = frozenset({"AXTable", "AXOutline"})
-HEAVY_ROLES = frozenset({"AXTable", "AXOutline", "AXWebArea"})
+HEADER_DEPTH = 8
+LINK_DEPTH = 3
+STATUS_SCAN_DEPTH = 5
+STATUS_SCANS = 3
+STATUS_SCAN_SKIP = frozenset({"AXTable", "AXOutline", "AXWebArea", "AXTextField"})
+READ_APART = frozenset({MESSAGE_LIST, READING_PANE})
+STATUS_ATTRIBUTES = {"AXButton": "AXDescription", "AXStaticText": "AXValue"}
+HEAVY_ROLES = frozenset({"AXTable", "AXOutline", "AXWebArea", "AXGrid", "AXTextField"})
+ROW_CHUNK = 30
+TAIL_ROWS = 2
+RECIPIENT_SECONDS = 3.0
+NEW_MAIN_WINDOW = ("File", "New", "Main Window")
+MAIN_GRACE_SECONDS = 2.0
+OPEN_MAIN_SECONDS = 8.0
+MAIL_MODES = frozenset({OutlookMode.MAIL, OutlookMode.SEARCH})
+CALENDAR_MODES = frozenset({OutlookMode.CALENDAR})
+MODULE_NAMES = frozenset(module.value for module in OutlookModule)
+OTHER_MODES = frozenset({OutlookMode.OTHER})
+MODULE_MODES = {OutlookModule.MAIL: MAIL_MODES, OutlookModule.CALENDAR: CALENDAR_MODES}
 FOCUSED_SELECTED = "Focused Inbox Selected"
 OTHER_SELECTED = "Other Inbox Selected"
 TAB_TOGGLE_MARK = "Inbox Selected"
@@ -60,43 +86,100 @@ class AxOutlook:
         self._windows = windows
         self._popups = popups
         self._events = events
+        self._menus = MenuBar(app)
         self._main_handle: object | None = None
+        self._account: tuple[int, str] | None = None
 
     def main_probe(self) -> WindowProbe:
         return self._windows.probe(self._main())
 
     def window_title(self) -> str:
-        return self._app.text(self._main(), "AXTitle")
+        return self._noted_title(self._main())
 
     def account(self) -> str | None:
-        return account_from_title(self.window_title())
+        pid = self._app.require_pid()
+        self._noted_title(self._existing_main())
+        if self._account is None or self._account[0] != pid:
+            return None
+        return self._account[1]
+
+    def _noted_title(self, window: object) -> str:
+        title = self._app.text(window, "AXTitle")
+        shown = account_from_title(title)
+        if shown is not None:
+            self._account = (self._app.require_pid(), shown)
+        return title
 
     def mode(self) -> OutlookMode:
-        return detect_mode(self.main_probe())
+        return detect_mode(self._windows.probe(self._existing_main()))
 
-    def shallow_button_labels(self, launch: bool = True) -> list[str]:
-        labels: list[str] = []
-        stack: list[tuple[object, int]] = [(self._main() if launch else self._existing_main(), 0)]
-        while stack:
-            element, depth = stack.pop()
-            role = self._role(element)
-            if role == "AXButton":
-                label = self._app.text(element, "AXDescription")
-                if label:
-                    labels.append(label)
-            if depth >= STATUS_SCAN_DEPTH or role in STATUS_SCAN_SKIP:
-                continue
-            children = as_sequence(self._app.attribute(element, "AXChildren"))
-            stack.extend((child, depth + 1) for child in children)
-        return labels
+    def frontmost(self) -> bool:
+        return as_bool(self._app.attribute(self._app.application(), "AXFrontmost")) is True
+
+    def status_labels(self, launch: bool = True) -> list[str]:
+        window = self._main() if launch else self._existing_main()
+        labels: list[str | None] = []
+        for _ in range(STATUS_SCANS):
+            labels = self._scan_status(window)
+            if None not in labels:
+                break
+        return [label for label in labels if label]
+
+    def _scan_status(self, window: object) -> list[str | None]:
+        shown = find_all(
+            self._app,
+            window,
+            lambda element: self._role(element) in STATUS_ATTRIBUTES,
+            STATUS_SCAN_DEPTH,
+            prune=lambda element: self._role(element) in STATUS_SCAN_SKIP,
+        )
+        return [self._status_label(element) for element in shown]
+
+    def _status_label(self, element: object) -> str | None:
+        role = self._role(element)
+        attribute = STATUS_ATTRIBUTES.get(role)
+        if attribute is None:
+            return None
+        label = self._app.text(element, attribute).strip()
+        return "" if role == "AXStaticText" and not is_status_text(label) else label
 
     def folder_rows(self) -> list[Node]:
         outline = self._find(self._main(), lambda e: self._role(e) == "AXOutline")
         return [self._folder_row(row) for row in self._rows(outline)] if outline else []
 
-    def message_rows(self) -> list[Node]:
-        table = self._find(self._main(), self._is_message_list)
-        return [self._message_row(row) for row in self._rows(table)] if table else []
+    def message_rows(self, enough: RowsEnough | None = None) -> list[Node]:
+        table = self._message_table()
+        if table is None:
+            return []
+        selected = self._selected_handles(table)
+        nodes: list[Node] = []
+        pause = ROW_CHUNK
+        for row in self._rows(table):
+            nodes.append(self._message_row(row, selected))
+            if enough is not None and len(nodes) == pause:
+                if enough(nodes):
+                    break
+                pause *= 2
+        return nodes
+
+    def message_count(self) -> int:
+        table = self._message_table()
+        return len(self._rows(table)) if table is not None else 0
+
+    def selected_rows(self) -> list[Node]:
+        table = self._message_table()
+        if table is None:
+            return []
+        return [
+            self._message_row(row, [row])
+            for row in as_sequence(self._app.attribute(table, "AXSelectedRows"))
+        ]
+
+    def load_more_row(self) -> Node | None:
+        table = self._message_table()
+        tail = self._rows(table)[-TAIL_ROWS:] if table is not None else []
+        nodes = (self._message_row(row, []) for row in tail)
+        return next((node for node in nodes if clean(node.description) == LOAD_MORE), None)
 
     def select(self, node: Node) -> None:
         self._app.set_attribute(self._handle(node), "AXSelected", True)
@@ -105,28 +188,41 @@ class AxOutlook:
         self._app.set_attribute(self._handle(node), "AXSelected", False)
 
     def collapse_selected(self) -> None:
-        table = self._find(self._main(), self._is_message_list)
+        table = self._message_table()
         if table is None:
             raise ElementNotFoundError("the Outlook message list was not found")
-        self._app.set_attribute(table, "AXFocused", True)
-        self._events.press(self._app.require_pid(), Shortcut(Key.LEFT))
+        self._press_inside(table, Shortcut(Key.LEFT), "the Outlook message list")
 
     def press(self, node: Node) -> None:
         handle = self._handle(node)
         cells = list(as_sequence(self._app.attribute(handle, "AXChildren")))
         self._app.perform(cells[0] if cells else handle, "AXPress", node.label())
 
-    def reading_pane(self) -> Node | None:
-        header = self._find(self._main(), lambda e: self._description(e) == HEADER_DETAILS)
-        if header is None:
-            return None
-        container = self._app.attribute(header, "AXParent")
+    def reading_pane(self, with_body: bool = True) -> Node | None:
+        header = self._header_details()
+        container = self._app.attribute(header, "AXParent") if header is not None else None
         if container is None:
             return None
-        top = self._app.snapshot(container, prune=lambda n: n.description == MESSAGE_LIST)
-        web = self._reading_web_area(container)
+        top = self._app.snapshot(container, prune=lambda n: n.description in READ_APART)
+        web = self._reading_web_area(container) if with_body else None
         body = (self._app.snapshot(web),) if web is not None else ()
         return Node(role="AXGroup", children=(top, *body))
+
+    def show_all_recipients(self) -> bool:
+        more = self._hidden_recipients()
+        if more is None:
+            return False
+        holder = self._app.attribute(more, "AXParent")
+        link = (
+            find(self._app, holder, lambda e: self._role(e) == "AXLink", LINK_DEPTH)
+            if holder is not None
+            else None
+        )
+        if link is None:
+            return False
+        self._app.perform(link, "AXPress", "Show Details")
+        shown = self._app.waiter.until(lambda: self._hidden_recipients() is None, RECIPIENT_SECONDS)
+        return shown is True
 
     def toolbar_button(self, name: str) -> Node | None:
         button = self._find(
@@ -161,6 +257,22 @@ class AxOutlook:
             return None
         query = self._app.text(field, "AXValue")
         return SearchState(query=query, scope=self._current_scope(field))
+
+    def search_focused(self) -> bool:
+        field = self._search_field()
+        return field is not None and as_bool(self._app.attribute(field, "AXFocused")) is True
+
+    def typed_query(self) -> str:
+        field = self._search_field()
+        return self._app.text(field, "AXValue") if field is not None else ""
+
+    def type_query(self, text: str) -> None:
+        field = self._search_field()
+        if field is None:
+            raise ElementNotFoundError("the Outlook search field was not found")
+        if text:
+            self._app.set_attribute(field, "AXFocused", True)
+        self._app.set_attribute(field, "AXValue", text)
 
     def run_search(self, query: str, scope: SearchScope) -> None:
         self.cancel_search()
@@ -215,17 +327,32 @@ class AxOutlook:
         field = self._search_field()
         if field is None:
             raise ElementNotFoundError("the Outlook search field was not found to leave the search")
-        self._app.set_attribute(field, "AXFocused", True)
-        self._events.press(self._app.require_pid(), Shortcut(Key.ESCAPE))
+        self._press_inside(field, Shortcut(Key.ESCAPE), "the Outlook search field")
+
+    def _press_inside(self, element: object, shortcut: Shortcut, place: str) -> None:
+        failure = f"{place} did not take the keyboard, so no key was pressed"
+        take_keyboard(self._app, self._main(), element, failure)
+        self._events.press(self._app.require_pid(), shortcut)
+
+    def shown_module(self) -> OutlookModule | None:
+        button = self._find(self._existing_main(), self._is_selected_module)
+        return OutlookModule(self._app.text(button, "AXHelp")) if button is not None else None
+
+    def _is_selected_module(self, element: object) -> bool:
+        if self._role(element) != "AXButton":
+            return False
+        if self._app.text(element, "AXHelp") not in MODULE_NAMES:
+            return False
+        return as_bool(self._app.attribute(element, "AXSelected")) is True
 
     def show_module(self, module: OutlookModule) -> None:
         button = self._find(self._main(), lambda e: self._is_module_button(e, module))
         if button is None:
             raise ElementNotFoundError(f"the {module.value} module button was not found")
         self._app.perform(button, "AXPress", module.value)
-        wanted_calendar = module is OutlookModule.CALENDAR
+        wanted = MODULE_MODES.get(module, OTHER_MODES)
         self._app.waiter.require(
-            lambda: (self.mode() is OutlookMode.CALENDAR) == wanted_calendar,
+            lambda: self.mode() in wanted,
             lambda: UiTimeoutError(f"Outlook did not switch to {module.value} in time"),
         )
 
@@ -252,13 +379,17 @@ class AxOutlook:
         ]
 
     def close_search_suggestions(self) -> int:
-        return close_suggestions(self._app, self._events, self._app.waiter)
+        return close_suggestions(self._app, self._events, self._app.waiter, self._main())
 
     def dismiss_known_popovers(self) -> int:
         dismissed = 0
         for window in self._app.windows():
             for popover in find_all(
-                self._app, window, lambda e: self._role(e) == "AXPopover", POPOVER_DEPTH
+                self._app,
+                window,
+                lambda e: self._role(e) == "AXPopover",
+                POPOVER_DEPTH,
+                prune=self._is_heavy,
             ):
                 button = find(self._app, popover, by_role_and_label(self._app, "AXButton", GOT_IT))
                 if button is not None:
@@ -268,23 +399,38 @@ class AxOutlook:
 
     def _main(self) -> object:
         self._app.require_trust()
-        cached = self._cached_main()
-        if cached is not None:
-            return cached
-        window = self._app.window_or_launch(self._is_main)
-        self._main_handle = window
-        return window
+        found = self._known_main()
+        return found if found is not None else self._open_main()
 
     def _existing_main(self) -> object:
         self._app.require_trust()
-        cached = self._cached_main()
-        if cached is not None:
-            return cached
-        window = next((found for found in self._app.windows() if self._is_main(found)), None)
-        if window is None:
+        found = self._known_main()
+        if found is None:
             raise ElementNotFoundError(NO_MAIN_WINDOW)
-        self._main_handle = window
-        return window
+        return found
+
+    def _known_main(self) -> object | None:
+        found = self._cached_main()
+        if found is None:
+            found = next((window for window in self._app.windows() if self._is_main(window)), None)
+            self._main_handle = found
+        return found
+
+    def _open_main(self) -> object:
+        found = self._main_from_menu() if self._app.running() else None
+        if found is None:
+            found = self._app.window_or_launch(self._is_main)
+        self._main_handle = found
+        return found
+
+    def _main_from_menu(self) -> object | None:
+        waiter = self._app.waiter
+        found = waiter.until(self._known_main, MAIN_GRACE_SECONDS)
+        if found is not None:
+            return found
+        with suppress(OfficeError):
+            self._menus.press(NEW_MAIN_WINDOW)
+        return waiter.until(self._known_main, OPEN_MAIN_SECONDS)
 
     def _cached_main(self) -> object | None:
         handle = self._main_handle
@@ -295,6 +441,24 @@ class AxOutlook:
 
     def _is_main(self, window: object) -> bool:
         return classify_window(self._windows.probe(window)) is OutlookWindow.MAIN
+
+    def _message_table(self) -> object | None:
+        return self._find(self._main(), self._is_message_list)
+
+    def _header_details(self) -> object | None:
+        return self._find(self._main(), lambda e: self._description(e) == HEADER_DETAILS)
+
+    def _hidden_recipients(self) -> object | None:
+        header = self._header_details()
+        if header is None:
+            return None
+        return find(self._app, header, self._is_hidden_recipients, HEADER_DEPTH)
+
+    def _is_hidden_recipients(self, element: object) -> bool:
+        if self._role(element) != "AXButton":
+            return False
+        labels = (self._app.text(element, name) for name in ("AXTitle", "AXValue"))
+        return any(HIDDEN_RECIPIENTS.match(clean(label)) for label in labels)
 
     def _is_message_list(self, element: object) -> bool:
         return self._role(element) == "AXTable" and self._description(element) == MESSAGE_LIST
@@ -354,11 +518,16 @@ class AxOutlook:
         for _ in range(PANE_CLIMB):
             if container is None:
                 return None
-            web = self._find(container, self._is_reading_pane)
-            if web is not None:
-                return web
+            shown = find_all(
+                self._app, container, self._is_reading_pane, SEARCH_DEPTH, self._is_heavy
+            )
+            if shown:
+                return next(filter(self._has_text, shown), shown[0])
             container = self._app.attribute(container, "AXParent")
         return None
+
+    def _has_text(self, web: object) -> bool:
+        return bool(as_sequence(self._app.attribute(web, "AXChildren")))
 
     def _is_reading_pane(self, element: object) -> bool:
         return self._role(element) == "AXWebArea" and self._description(element) == READING_PANE
@@ -366,13 +535,22 @@ class AxOutlook:
     def _rows(self, container: object) -> list[object]:
         return list(as_sequence(self._app.attribute(container, "AXRows")))
 
-    def _message_row(self, row: object) -> Node:
+    def _selected_handles(self, table: object) -> list[object] | None:
+        selected = self._app.attribute(table, "AXSelectedRows")
+        return None if selected is None else list(as_sequence(selected))
+
+    def _message_row(self, row: object, selected: list[object] | None) -> Node:
         return Node(
             role="AXRow",
             description=self._first_cell_description(row),
             handle=row,
-            selected=as_bool(self._app.attribute(row, "AXSelected")) is True,
+            selected=self._row_selected(row)
+            if selected is None
+            else any(self._app.same(row, other) for other in selected),
         )
+
+    def _row_selected(self, row: object) -> bool:
+        return as_bool(self._app.attribute(row, "AXSelected")) is True
 
     def _folder_row(self, row: object) -> Node:
         return Node(
@@ -380,7 +558,7 @@ class AxOutlook:
             description=self._first_cell_description(row),
             handle=row,
             level=as_int(self._app.attribute(row, "AXDisclosureLevel")),
-            selected=as_bool(self._app.attribute(row, "AXSelected")) is True,
+            selected=self._row_selected(row),
         )
 
     def _first_cell_description(self, row: object) -> str:
@@ -396,13 +574,10 @@ class AxOutlook:
     def _is_heavy(self, element: object) -> bool:
         return self._role(element) in HEAVY_ROLES
 
-    def _is_search_field(self, element: object) -> bool:
-        return self._role(element) == "AXTextField" and self._description(element) == SEARCH_FIELD
-
     def _find(
         self, root: object, matches: Callable[[object], bool], depth: int = SEARCH_DEPTH
     ) -> object | None:
-        return find(self._app, root, matches, depth, prune=self._is_search_field)
+        return find(self._app, root, matches, depth, prune=self._is_heavy)
 
     @staticmethod
     def _handle(node: Node) -> object:

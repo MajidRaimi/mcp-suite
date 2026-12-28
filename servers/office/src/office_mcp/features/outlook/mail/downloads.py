@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -28,6 +29,10 @@ class DownloadsWatcher(Protocol):
     def wait_for(self, name: str, before: frozenset[str], timeout: float) -> Path: ...
 
 
+def composed(name: str) -> str:
+    return unicodedata.normalize("NFC", name)
+
+
 def safe_name(name: str) -> str:
     base = name.replace("\\", "/").rsplit("/", 1)[-1]
     cleaned = CONTROL_CHARACTERS.sub("", SEPARATORS.sub("", base)).strip()
@@ -49,7 +54,7 @@ def unique_path(directory: Path, name: str) -> Path:
 
 
 def download_pattern(name: str) -> re.Pattern[str]:
-    path = Path(safe_name(name))
+    path = Path(composed(safe_name(name)))
     return re.compile(rf"^{re.escape(path.stem)}(?: \(\d+\))?{re.escape(path.suffix)}$")
 
 
@@ -121,7 +126,7 @@ class PathDownloadsWatcher:
         names = self.snapshot()
         partial_stems = {entry[: entry.rfind(".")] for entry in names if is_partial(entry)}
         for entry in sorted(names - before):
-            if is_partial(entry) or entry in partial_stems or not pattern.match(entry):
+            if is_partial(entry) or entry in partial_stems or not pattern.match(composed(entry)):
                 continue
             path = self._directory / entry
             if path.is_file():

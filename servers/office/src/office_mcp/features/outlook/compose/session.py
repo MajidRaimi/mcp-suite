@@ -4,6 +4,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from types import TracebackType
 
+from office_mcp.features.outlook.compose.blank import is_blank_mail
 from office_mcp.features.outlook.compose.gateway import (
     AlertSheet,
     ComposeGateway,
@@ -11,9 +12,24 @@ from office_mcp.features.outlook.compose.gateway import (
     RecipientField,
     RecipientRead,
 )
-from office_mcp.features.outlook.compose.sensitivity import require_label
+from office_mcp.features.outlook.compose.labels import LabelChoice, LabelError, LabelSource
+from office_mcp.features.outlook.compose.recipients import token_addresses
+from office_mcp.features.outlook.compose.sensitivity import (
+    LabelPath,
+    names_a_label,
+    require_label,
+    same_path,
+    shown_path,
+)
+from office_mcp.features.outlook.compose.signature import (
+    changed_baseline,
+    is_stock_signature,
+    settled_baseline,
+    signature_lines,
+)
+from office_mcp.features.outlook.compose.untitled import UntitledDrafts
 from office_mcp.features.outlook.compose.verify import (
-    body_is_free,
+    SignatureChangedError,
     require_free_body,
     safe_alert_button,
     written_part,
@@ -28,6 +44,7 @@ from office_mcp.shared.errors import (
 )
 from office_mcp.shared.focus import FocusOutcome
 from office_mcp.shared.scope import ScopeFactory, ScopeOptions, UiScope
+from office_mcp.shared.text import normalize
 from office_mcp.shared.waiting import Waiter
 
 AFTER_OPEN = "after_open"
@@ -37,13 +54,34 @@ AFTER_BODY = "after_body"
 BEFORE_SEND = "before_send"
 FAIL_POINTS = (AFTER_OPEN, AFTER_RECIPIENTS, AFTER_SUBJECT, AFTER_BODY, BEFORE_SEND)
 CLOSE_TIMEOUT = 10.0
+CARRIED_TIMEOUT = 1.0
 DISCARDED_NOTE = "nothing was sent; the unsent draft was discarded and a copy is in Deleted Items"
 NOT_DISCARDED_NOTE = (
     "nothing was sent, but the unsent draft could not be discarded ({reason}); close it in "
     "Outlook without sending"
 )
+GONE_NOTE = (
+    "Send was not pressed, but the unsent draft was not found where it was opened, so it was not "
+    "discarded; look for it in Outlook and in Drafts and close it without sending"
+)
+OWNED_ELSEWHERE_NOTE = (
+    "nothing was sent; the saved draft was not discarded and should still be in Drafts"
+)
 KEPT_NOTE = (
     "nothing was sent and nothing was typed; the compose was left open so its existing text is kept"
+)
+SIGNATURE_UNPROVEN = (
+    "the text of the mail did not change after the signature {name!r} was chosen, so it is not "
+    "proven that the mail carries it and nothing was sent; leave signature out if it is the usual "
+    "one"
+)
+STILL_PENDING_NOTE = (
+    "OK was pressed, but Outlook's own window for it was still open; look at it on the Mac"
+)
+OWNER_DRAFT = (
+    "the mail that opened holds the text of an untitled draft that was already in Drafts, so it "
+    "may be the owner's and nothing was written into it; give that draft a subject, finish it or "
+    "delete it in Outlook first"
 )
 ALERT_LEFT_OPEN = "Outlook's alert is still open; close it in Outlook without sending"
 FOREIGN_ALERT_NOTE = (
@@ -91,7 +129,8 @@ class ComposeSession:
         open_surface: Callable[[], ComposeSurface],
         waiter: Waiter,
         fail_at: str | None = None,
-        keep_busy: bool = False,
+        owned: bool = True,
+        untitled: UntitledDrafts | None = None,
     ) -> None:
         if fail_at is not None and fail_at not in FAIL_POINTS:
             raise ComposeError(f"fail_at must be one of {', '.join(FAIL_POINTS)}")
@@ -99,12 +138,14 @@ class ComposeSession:
         self._open_surface = open_surface
         self._waiter = waiter
         self._fail_at = fail_at
-        self._keep_busy = keep_busy
+        self._owned = owned
+        self._untitled = untitled
         self._surface: ComposeSurface | None = None
         self._baseline = ""
+        self._checked: str | None = None
         self._committed = False
         self._press_note = ""
-        self._alerts_before: tuple[AlertSheet, ...] = ()
+        self._pending: Callable[[], bool] = never
 
     def __enter__(self) -> ComposeSession:
         before = self._gateway.surfaces()
@@ -129,7 +170,7 @@ class ComposeSession:
     ) -> None:
         if error is None or self._committed:
             return
-        if self._keep_busy and isinstance(error, ComposeBusyError):
+        if isinstance(error, ComposeBusyError):
             error.add_note(KEPT_NOTE)
             return
         self._discard_after(error)
@@ -148,10 +189,60 @@ class ComposeSession:
         if name == self._fail_at:
             raise ComposeError(f"stopped on purpose at {name}")
 
+    @property
+    def signature_missing(self) -> bool:
+        return is_stock_signature(self._baseline)
+
+    @property
+    def baseline(self) -> str:
+        return self._baseline
+
     def require_empty_body(self) -> None:
-        baseline = self._gateway.body(self.surface)
+        require_free_body(self._gateway.body(self.surface))
+        baseline = settled_baseline(lambda: self._gateway.body(self.surface), self._waiter)
+        require_free_body(baseline)
+        if self._untitled is not None:
+            if self._untitled.may_hold(baseline, self._gateway.sender(self.surface)):
+                raise ComposeBusyError(OWNER_DRAFT)
+            self._untitled.learn(baseline)
+            self._untitled = None
+        self._baseline = baseline
+
+    def _may_be_the_owners(self, surface: ComposeSurface) -> bool:
+        if self._untitled is None:
+            return False
+        try:
+            body, sender = self._gateway.body(surface), self._gateway.sender(surface)
+        except OfficeError:
+            return self._gateway.is_open(surface)
+        return self._untitled.may_hold(body, sender)
+
+    def adopt_baseline(self, baseline: str) -> None:
+        self._baseline = baseline
+
+    def change_signature(self, name: str, choose: Callable[[], None]) -> None:
+        before = self._baseline
+        choose()
+        baseline = changed_baseline(lambda: self._gateway.body(self.surface), before, self._waiter)
+        if baseline == before and normalize(name) not in signature_lines(baseline):
+            raise ComposeError(SIGNATURE_UNPROVEN.format(name=name[:80]))
         require_free_body(baseline)
         self._baseline = baseline
+
+    def body(self) -> str:
+        return self._gateway.body(self.surface)
+
+    def replace_recipients(self, field: RecipientField, addresses: tuple[str, ...]) -> None:
+        self._gateway.clear_recipients(self.surface, field)
+        self.add_recipients(field, addresses)
+
+    def replace_text(self, old: str, new: str) -> None:
+        self._gateway.replace_text(self.surface, old, new)
+
+    def save(self) -> None:
+        self.refuse_open_alert()
+        self._owned = False
+        self._gateway.save(self.surface)
 
     def fill(
         self, recipients: Sequence[tuple[RecipientField, tuple[str, ...]]], subject: str, body: str
@@ -172,6 +263,13 @@ class ComposeSession:
     def recipients(self, field: RecipientField) -> RecipientRead:
         return self._gateway.recipients(self.surface, field)
 
+    def addresses(self) -> tuple[str, ...]:
+        return tuple(
+            address
+            for field in RecipientField
+            for address in token_addresses(field, self.recipients(field))
+        )
+
     def set_subject(self, text: str) -> None:
         self._gateway.set_subject(self.surface, text)
 
@@ -182,26 +280,68 @@ class ComposeSession:
         if text:
             self._gateway.insert_body(self.surface, text)
 
-    def set_sensitivity(self, path: tuple[str, ...]) -> None:
-        if path:
-            self._gateway.set_sensitivity(self.surface, path)
+    def offered_labels(self) -> tuple[LabelPath, ...] | None:
+        return self._gateway.offered_labels(self.surface)
 
-    def require_sensitivity(self, path: tuple[str, ...]) -> None:
+    def shown_label(self, offered: Sequence[LabelPath]) -> LabelPath:
+        return shown_path(self._gateway.shown_texts(self.surface), offered)
+
+    def carried_label(self, offered: Sequence[LabelPath]) -> LabelPath:
+        self._waiter.until(lambda: bool(self._label_texts(offered)), CARRIED_TIMEOUT)
+        carried = self.shown_label(offered)
+        unclear = self._label_texts(offered)
+        if carried or not unclear:
+            return carried
+        raise LabelError(
+            f"this mail already carries the label {unclear[0][:120]!r}, which does not match "
+            "exactly one label Outlook offers, so no default was put over it and nothing was "
+            "sent. Pass sensitivity with the label the owner wants"
+        )
+
+    def _label_texts(self, offered: Sequence[LabelPath]) -> list[str]:
+        named = [
+            text for text in self._gateway.shown_texts(self.surface) if names_a_label(text, offered)
+        ]
+        return [*named, *self._gateway.label_texts(self.surface)]
+
+    def apply_label(
+        self, choice: LabelChoice, carried: LabelPath, keep_carried: bool
+    ) -> LabelChoice:
+        if carried and not choice.path:
+            return LabelChoice(carried, LabelSource.KEPT)
+        if carried and keep_carried and choice.source is LabelSource.DEFAULT:
+            return LabelChoice(carried, LabelSource.KEPT)
+        if not choice.path or same_path(carried, choice.path):
+            return choice
+        self._gateway.set_sensitivity(self.surface, choice.path)
+        return choice
+
+    def require_sensitivity(self, path: LabelPath) -> None:
         if path:
             require_label(self._gateway.shown_texts(self.surface), path)
 
     def written_body(self) -> str:
-        return written_part(self._gateway.body(self.surface), self._baseline)
+        full = self._gateway.body(self.surface)
+        self._checked = full
+        return written_part(full, self._baseline)
 
-    def commit(self) -> None:
+    def commit(
+        self, press: Callable[[], None] | None = None, pending: Callable[[], bool] | None = None
+    ) -> None:
         if self._committed:
             raise ComposeError("Send was already pressed for this message")
         self.checkpoint(BEFORE_SEND)
         button = self._gateway.send_button(self.surface)
-        self._alerts_before = tuple(self._gateway.alerts(self.surface.window))
+        if press is None:
+            self.refuse_open_alert()
+        self._require_checked_body()
+        self._pending = pending or never
         self._committed = True
         try:
-            self._gateway.press_send(button)
+            if press is None:
+                self._gateway.press_send(button)
+            else:
+                press()
         except OfficeError as error:
             self._press_note = f"pressing Send reported: {error_text(error)}"
 
@@ -213,24 +353,40 @@ class ComposeSession:
         refusal = self._refusal()
         if refusal is not None:
             self._refuse(refusal)
+        if self._pending():
+            return Observation(closed=False, notes=(*notes, STILL_PENDING_NOTE))
         if self._gateway.is_open(self.surface):
             return Observation(closed=False, notes=notes)
         if self._new_alert() is not None:
             notes = (*notes, FOREIGN_ALERT_NOTE)
         return Observation(closed=True, notes=notes)
 
-    def discard(self) -> None:
-        self._gateway.discard(self.surface)
+    def discard(self) -> bool:
+        return self._gateway.discard(self.surface)
+
+    def _require_checked_body(self) -> None:
+        if self._checked is not None and self._gateway.body(self.surface) != self._checked:
+            raise SignatureChangedError(
+                "the text of the mail changed after it was checked, so Send was not pressed"
+            )
+
+    def refuse_open_alert(self) -> None:
+        shown = self._gateway.alerts(self.surface.window)
+        if shown:
+            raise ComposeError(
+                "Outlook shows an alert over the compose, so Send was not pressed and nothing was "
+                f"sent: {shown[0].text[:200]!r}"
+            )
 
     def _settled(self) -> bool:
         return self._refusal() is not None or not self._gateway.is_open(self.surface)
 
     def _new_alert(self) -> AlertSheet | None:
-        return self._gateway.new_alert(self.surface.window, self._alerts_before)
+        return self._gateway.new_alert(self.surface.window, ())
 
     def _refusal(self) -> AlertSheet | None:
         alert = self._new_alert()
-        if alert is None or not self._gateway.is_open(self.surface):
+        if alert is None or not self._gateway.is_open(self.surface) or self._pending():
             return None
         return alert
 
@@ -244,26 +400,36 @@ class ComposeSession:
             raise refusal
         try:
             self._gateway.press_alert(alert, choice)
-            self.discard()
+            discarded = self.discard() if self._owned else None
         except OfficeError as failure:
             refusal.add_note(NOT_DISCARDED_NOTE.format(reason=error_text(failure)))
             raise refusal from failure
-        refusal.add_note(DISCARDED_NOTE)
+        if discarded is None:
+            refusal.add_note(OWNED_ELSEWHERE_NOTE)
+        else:
+            refusal.add_note(DISCARDED_NOTE if discarded else GONE_NOTE)
         raise refusal
 
     def _discard_after(self, error: BaseException) -> None:
         if self._surface is None:
             return
+        if not self._owned:
+            error.add_note(OWNED_ELSEWHERE_NOTE)
+            return
+        if self._may_be_the_owners(self._surface):
+            error.add_note(STRAY_LEFT_NOTE)
+            return
         try:
-            self.discard()
+            discarded = self.discard()
         except OfficeError as failure:
             error.add_note(NOT_DISCARDED_NOTE.format(reason=error_text(failure)))
             return
-        error.add_note(DISCARDED_NOTE)
+        error.add_note(DISCARDED_NOTE if discarded else GONE_NOTE)
 
     def _discard_strays(self, before: list[ComposeSurface], error: OfficeError) -> None:
         strays = self._gateway.stray_surfaces(before)
-        if len(strays) == 1 and self._is_blank(strays[0]):
+        own = len(strays) == 1 and not strays[0].inline and is_blank_mail(self._gateway, strays[0])
+        if self._owned and own:
             self._surface = strays[0]
             self._discard_after(error)
             self._surface = None
@@ -271,18 +437,6 @@ class ComposeSession:
         if strays:
             error.add_note(STRAY_LEFT_NOTE)
 
-    def _is_blank(self, surface: ComposeSurface) -> bool:
-        try:
-            if not body_is_free(self._gateway.body(surface)):
-                return False
-            if self._gateway.subject(surface).strip():
-                return False
-            return all(
-                is_empty(self._gateway.recipients(surface, field)) for field in RecipientField
-            )
-        except OfficeError:
-            return False
 
-
-def is_empty(read: RecipientRead) -> bool:
-    return not read.tokens and not read.pending.strip()
+def never() -> bool:
+    return False

@@ -3,17 +3,24 @@ from __future__ import annotations
 import pytest
 
 from office_mcp.features.outlook.window import (
+    FocusedTab,
+    MailTitle,
     OutlookMode,
     OutlookWindow,
     account_from_title,
     classify_window,
     detect_mode,
-    folder_from_title,
+    parse_title,
 )
 from office_mcp.shared.windows import WindowProbe
 
 SWITCHER = frozenset({"Mail", "Calendar", "People", "To Do"})
 MAIL_LANDMARKS = SWITCHER | {"Message List", "Toolbar", "New Mail; Press space for other actions"}
+CONTACT_LANDMARKS = SWITCHER | {
+    "Contact List",
+    "Contact List Header",
+    "New Contact; Press space for other actions",
+}
 COMPOSE_LANDMARKS = frozenset({"Send", "Send the message", "Discard", "To Recipients", "Subject"})
 
 
@@ -56,7 +63,7 @@ def test_send_button_outside_a_standard_window_is_not_a_compose_window() -> None
         ("Inbox • a@example.com", MAIL_LANDMARKS | {"Cancel Search"}, OutlookMode.SEARCH),
         ("Calendar", SWITCHER, OutlookMode.CALENDAR),
         ("Week", SWITCHER | {"Calendar View, currently selected item Week"}, OutlookMode.CALENDAR),
-        ("Sent Items • a@example.com", SWITCHER, OutlookMode.MAIL),
+        ("Contacts • a@example.com", CONTACT_LANDMARKS, OutlookMode.OTHER),
         ("People", SWITCHER, OutlookMode.OTHER),
     ],
 )
@@ -80,6 +87,38 @@ def test_reads_the_account_from_the_title(title: str, account: str | None) -> No
     assert account_from_title(title) == account
 
 
-def test_reads_the_folder_from_the_title() -> None:
-    assert folder_from_title("Sent Items • a@example.com") == "Sent Items"
-    assert folder_from_title('Searching "a@example.com"') == ""
+MAILBOX = ("Inbox", "Sent Items", "Other Projects", "Focused Work", "Projects")
+
+
+@pytest.mark.parametrize(
+    ("title", "folder", "tab"),
+    [
+        ("Sent Items • a@example.com", "Sent Items", None),
+        ("Inbox • a@example.com", "Inbox", None),
+        ("Other Inbox • a@example.com", "Inbox", FocusedTab.OTHER),
+        ("Focused Inbox • a@example.com", "Inbox", FocusedTab.FOCUSED),
+        ("Other Projects • a@example.com", "Other Projects", None),
+        ("Focused Work • a@example.com", "Focused Work", None),
+        ("Other Plans • a@example.com", "Other Plans", None),
+        ("Team • Offsite • a@example.com", "Team • Offsite", None),
+    ],
+)
+def test_splits_the_title_into_account_folder_and_tab(
+    title: str, folder: str, tab: FocusedTab | None
+) -> None:
+    assert parse_title(title, lambda: MAILBOX) == MailTitle(folder, tab, "a@example.com")
+
+
+def test_a_real_folder_called_other_inbox_is_not_read_as_a_tab() -> None:
+    title = "Other Inbox • a@example.com"
+    assert parse_title(title, lambda: ("Inbox", "Other Inbox")).folder == "Other Inbox"
+
+
+def test_the_tab_prefix_is_understood_before_the_folder_list_is_known() -> None:
+    assert parse_title("Other Inbox • a@example.com") == MailTitle(
+        "Inbox", FocusedTab.OTHER, "a@example.com"
+    )
+
+
+def test_a_search_title_names_no_folder() -> None:
+    assert parse_title('Searching "a@example.com"') == MailTitle("", None, "a@example.com")

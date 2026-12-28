@@ -4,6 +4,7 @@ import re
 from enum import StrEnum
 
 from office_mcp.shared.node import Node
+from office_mcp.shared.text import normalize
 
 HEADER_PREFIX = "chat-header-"
 PERSON_PREFIX = "chat-topic-person-"
@@ -30,6 +31,28 @@ def open_thread_id(root: Node) -> str | None:
         return None
     thread_id = header.dom_id.removeprefix(HEADER_PREFIX).strip()
     return thread_id or None
+
+
+def header_name(root: Node) -> str:
+    header = root.find(lambda node: node.dom_id.startswith(HEADER_PREFIX))
+    if header is None:
+        return ""
+    named = header.find(lambda node: node is not header and bool(node.label()))
+    if named is None or named.label() == PARTICIPANTS_LABEL:
+        return ""
+    return normalize(named.label())
+
+
+def header_names(root: Node, name: str) -> bool:
+    wanted = normalize(name)
+    return bool(wanted) and header_name(root) == wanted
+
+
+def header_names_another(root: Node, thread_id: str, name: str) -> bool:
+    wanted, shown = normalize(name), header_name(root)
+    if thread_kind(thread_id) is not ThreadKind.CHAT or not wanted or not shown:
+        return False
+    return wanted not in shown and shown not in wanted
 
 
 def participant_count(root: Node) -> int | None:

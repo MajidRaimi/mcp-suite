@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from datetime import tzinfo
 
 from office_mcp.features.teams.channels.models import ChannelPost, ChannelReply
+from office_mcp.features.teams.messages.parse import without_link_marks
 from office_mcp.shared.clock import message_time
 from office_mcp.shared.node import Node
 
@@ -91,7 +92,7 @@ def field_node(by_id: dict[str, Node], prefix: str, item_id: str) -> Node | None
 
 def field_text(by_id: dict[str, Node], prefix: str, item_id: str) -> str:
     node = field_node(by_id, prefix, item_id)
-    return node.label() if node is not None else ""
+    return without_link_marks(node, node.label()) if node is not None else ""
 
 
 def sent_text(item_id: str, stamp: Node | None, zone: tzinfo) -> str:
@@ -134,7 +135,7 @@ def parse_replies(surface: Node, zone: tzinfo) -> tuple[ChannelReply, ...]:
 
 def exact_text(by_id: dict[str, Node], dom_id: str) -> str:
     node = by_id.get(dom_id)
-    return node.label() if node is not None else ""
+    return without_link_marks(node, node.label()) if node is not None else ""
 
 
 def parse_conversation(root: Node, zone: tzinfo, with_replies: bool) -> list[ChannelPost]:

@@ -127,3 +127,7 @@ def require_tokens(field: str, found: Sequence[str], expected: Sequence[str]) ->
         extra = sorted((shown - wanted).elements())
         missing = sorted((wanted - shown).elements())
         raise ComposeError(f"{field} recipients differ: unexpected {extra}, missing {missing}")
+
+
+def is_blank(read: RecipientRead) -> bool:
+    return not read.tokens and not read.pending.strip()

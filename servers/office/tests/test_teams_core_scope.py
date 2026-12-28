@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from fakes.ax_backend import FakeBackend, FakeProcesses, element
 from fakes.drivers import fake_runtime, teams_rig
@@ -7,11 +9,11 @@ from fakes.teams_gateway import FakeTeamsGateway
 from fakes.trees import ACTIVITY_APP_ID, TEST_PID, chat_row, message, teams_window
 from fakes.workspace import FakeWorkspace
 
-from office_mcp.features.teams.ax import AxTeams
 from office_mcp.features.teams.driver import build_teams_driver
+from office_mcp.features.teams.looks import SharedLooks
 from office_mcp.features.teams.rail import TeamsApp
 from office_mcp.shared.ax import ENHANCED_INTERFACE
-from office_mcp.shared.errors import CleanupError
+from office_mcp.shared.errors import CleanupError, ComposeBusyError
 from office_mcp.shared.focus import FocusOutcome
 from office_mcp.shared.node import Node
 from office_mcp.shared.scope import ScopeOptions
@@ -26,8 +28,11 @@ OWNER_APP = 100
 QUIET = ScopeOptions(foreground=False, restore_view=False)
 
 
+MESSAGE_IDS = {BOB: "1790000000000", ALICE: "1790000009000"}
+
+
 def chat_open(thread: str, name: str, rows: list[Node] = ROWS) -> Node:
-    body = message("1790000000000", name, "hello", "October 19, 2026 9:00 AM")
+    body = message(MESSAGE_IDS[thread], name, "hello", "October 19, 2026 9:00 AM")
     return teams_window(f"Chat | {name}", rows, body, thread=thread)
 
 
@@ -45,7 +50,7 @@ def test_enhanced_mode_is_switched_on_then_back_off() -> None:
     with rig.driver.scope(QUIET) as scope:
         assert rig.app.root.attributes[ENHANCED_INTERFACE] is True
 
-    assert enhanced_values(rig.app.backend) == [True, False]
+    assert enhanced_values(rig.app.backend) == [True, False, True, False]
     assert scope.cleanup.report == ("close Teams menus", "restore the Teams accessibility mode")
     assert rig.gateway.close_calls == 2
 
@@ -148,6 +153,25 @@ def test_build_teams_driver_resets_a_stale_enhanced_mode() -> None:
 
     driver = build_teams_driver(runtime)
 
-    assert isinstance(driver.gateway, AxTeams)
+    assert isinstance(driver.gateway, SharedLooks)
     assert root.attributes[ENHANCED_INTERFACE] is False
     assert driver.zone == runtime.settings.zone.info
+
+
+def test_unfinished_work_stops_a_scope_before_any_menu_is_closed() -> None:
+    rig = teams_rig(FakeTeamsGateway([chat_open(BOB, "Bob Sample")]))
+    seen: list[str] = []
+
+    def refuse(root: Node) -> None:
+        seen.append(root.title)
+        raise ComposeBusyError("an unsaved event form is open")
+
+    driver = replace(rig.driver, refuse_unfinished=refuse)
+
+    with pytest.raises(ComposeBusyError), driver.scope(QUIET):
+        pass
+
+    assert seen == ["Chat | Bob Sample"]
+    assert rig.gateway.close_calls == 0
+    assert rig.gateway.pressed == []
+    assert rig.app.root.attributes[ENHANCED_INTERFACE] is False

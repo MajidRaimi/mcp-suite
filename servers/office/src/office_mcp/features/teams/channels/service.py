@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from datetime import tzinfo
 
-from office_mcp.features.teams.channels.models import ChannelPosts, ChannelRow
+from office_mcp.features.teams.channels.models import ChannelPost, ChannelPosts, ChannelRow
 from office_mcp.features.teams.channels.parse import parse_channels
 from office_mcp.features.teams.channels.posts import parse_posts, posts_shown
 from office_mcp.features.teams.gateway import TeamsGateway
+from office_mcp.features.teams.patience import Patience
 from office_mcp.features.teams.rail import TeamsApp
 from office_mcp.features.teams.reading.view import ReadScope
 from office_mcp.shared.errors import AmbiguousTargetError, TargetNotFoundError, UiTimeoutError
@@ -87,46 +88,70 @@ def shows_channel(root: Node, row: ChannelRow) -> bool:
     return current is not None and current.node.selected is True
 
 
+def posts_before(posts: list[ChannelPost], before: str) -> list[ChannelPost]:
+    limit = int(before)
+    return [post for post in posts if post.post_id.isdigit() and int(post.post_id) < limit]
+
+
 class ChannelReader:
     def __init__(self, gateway: TeamsGateway, waiter: Waiter, zone: tzinfo) -> None:
         self._gateway = gateway
         self._waiter = waiter
         self._zone = zone
+        self._patience = Patience(gateway, waiter)
 
     def channels(self, scope: ReadScope, team: str | None, unread_only: bool) -> list[ChannelRow]:
         return filter_channels(self._listed(scope), team, unread_only)
 
     def read(
-        self, scope: ReadScope, team: str, channel: str, limit: int, replies: bool
+        self,
+        scope: ReadScope,
+        team: str,
+        channel: str,
+        limit: int,
+        replies: bool,
+        before: str | None = None,
     ) -> ChannelPosts:
         row = resolve_channel(self._listed(scope), team, channel)
-        root = self._open(row)
-        posts = parse_posts(root, self._zone, replies)
-        shown = posts[-limit:] if limit > 0 else posts
-        return ChannelPosts(team=row.channel.team, channel=row.channel.channel, posts=tuple(shown))
+        posts = parse_posts(self._open(row), self._zone, replies)
+        wanted = posts if before is None else posts_before(posts, before)
+        shown = wanted[-limit:] if limit > 0 else wanted
+        return ChannelPosts(
+            team=row.channel.team,
+            channel=row.channel.channel,
+            posts=tuple(shown),
+            loaded=len(posts),
+        )
 
     def _listed(self, scope: ReadScope) -> list[ChannelRow]:
         scope.show_app(TeamsApp.TEAMS)
-        return self._waiter.require(
-            lambda: parse_channels(self._gateway.snapshot()) or None,
+        return self._patience.find(
+            lambda root: parse_channels(root) or None,
             lambda: UiTimeoutError("the Teams list of teams and channels did not load in time"),
         )
 
     def _open(self, row: ChannelRow) -> Node:
         root = self._gateway.snapshot()
         if not shows_channel(root, row):
-            self._gateway.press(row.node)
-            root = self._waiter.require(
-                lambda: self._showing(row),
+            root = self._patience.reach(
+                lambda current: self._press(current, row),
+                lambda current: current if shows_channel(current, row) else None,
                 lambda: UiTimeoutError(
                     f"Teams did not open the channel {row.channel.channel!r} in time"
                 ),
+                root,
             )
         return self._settled(root)
 
-    def _showing(self, row: ChannelRow) -> Node | None:
-        root = self._gateway.snapshot()
-        return root if shows_channel(root, row) else None
+    def _press(self, root: Node, row: ChannelRow) -> None:
+        if shows_channel(root, row):
+            return
+        listed = (
+            entry
+            for entry in parse_channels(root)
+            if entry.channel.channel_id == row.channel.channel_id
+        )
+        self._gateway.press(next(listed, row).node)
 
     def _settled(self, root: Node) -> Node:
         latest = [root]

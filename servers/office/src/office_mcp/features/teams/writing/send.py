@@ -3,10 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from office_mcp.features.teams.header import open_thread_id
 from office_mcp.features.teams.messages.models import Message
 from office_mcp.features.teams.writing.compose import Commit, ComposeBox, choose_commit, strip_quote
 from office_mcp.features.teams.writing.context import WriteContext
+from office_mcp.features.teams.writing.direct import DirectChats
 from office_mcp.features.teams.writing.guard import TeamsSendGuard
 from office_mcp.features.teams.writing.reply import Quoter
 from office_mcp.features.teams.writing.targets import (
@@ -15,6 +15,7 @@ from office_mcp.features.teams.writing.targets import (
     require_message_id,
     require_size_ok,
     require_text,
+    shown_thread,
 )
 from office_mcp.features.teams.writing.verify import (
     find_sent,
@@ -34,6 +35,7 @@ from office_mcp.shared.errors import (
 )
 from office_mcp.shared.focus import FocusOutcome
 from office_mcp.shared.node import Node
+from office_mcp.shared.recipients import is_email, normalize_email
 from office_mcp.shared.results import SendResult, SendStatus
 from office_mcp.shared.runner import Deadline
 from office_mcp.shared.scope import UiScope
@@ -66,12 +68,17 @@ class SendRequest:
     dry_run: bool = False
     reply_to: str | None = None
 
+    @property
+    def address(self) -> str:
+        return normalize_email(self.chat) if self.reply_to is None and is_email(self.chat) else ""
+
 
 @dataclass(frozen=True)
 class Prepared:
     target: OpenedTarget
     review: Review
     quoted: Message | None
+    recipient: str = ""
 
     @property
     def text(self) -> str:
@@ -105,6 +112,9 @@ class SendOutcome:
             "thread_id": target.thread_id,
             "members": target.members,
         }
+        if self.prepared.recipient:
+            extra["recipient"] = self.prepared.recipient
+            extra["new_message"] = target.new_message
         quoted = self.prepared.quoted
         if quoted is not None:
             extra["quoted"] = {"message_id": quoted.id, "author": quoted.author}
@@ -151,6 +161,7 @@ class TeamsSender:
         guard: TextGuard,
         duplicates: TeamsSendGuard,
         max_members: int,
+        direct: DirectChats,
     ) -> None:
         self._context = context
         self._box = box
@@ -158,29 +169,28 @@ class TeamsSender:
         self._guard = guard
         self._duplicates = duplicates
         self._max_members = max_members
+        self._direct = direct
 
     def send(self, request: SendRequest, deadline: Deadline) -> SendResult:
         require_text(request.text)
         if request.reply_to is not None:
             require_message_id(request.reply_to)
         self._guard.require_clean(first_draft(request))
+        if request.address:
+            self._direct.require_allowed(request.address)
         scoped = self._context.run(lambda scope: self._run(scope, request, deadline))
         return scoped.value.result(scoped.focus, scoped.notes)
 
     def _run(self, scope: UiScope, request: SendRequest, deadline: Deadline) -> SendOutcome:
-        prepared = self._prepare(request)
+        prepared = self._prepare(scope, request)
         if request.dry_run:
             return SendOutcome(prepared, DRY_RUN)
         scope.ensure_front()
         return SendOutcome(prepared, self._deliver(prepared, deadline))
 
-    def _prepare(self, request: SendRequest) -> Prepared:
+    def _prepare(self, scope: UiScope, request: SendRequest) -> Prepared:
         targets = self._context.targets
-        row = targets.resolve(request.chat)
-        self._context.recipients.require_thread(row.chat.thread_id)
-        require_meeting_ok(row, request.group_ok)
-        opened = targets.open(row)
-        require_size_ok(row, opened.members, request.group_ok, self._max_members)
+        opened = self._open(scope, request)
         quoted: Message | None = None
         if request.reply_to is not None:
             opened, quoted = targets.locate(opened, request.reply_to.strip())
@@ -189,7 +199,18 @@ class TeamsSender:
         require_text(review.draft.body)
         if not request.allow_duplicate:
             self._refuse_duplicate(opened, review.draft.body)
-        return Prepared(target=opened, review=review, quoted=quoted)
+        return Prepared(opened, review, quoted, request.address)
+
+    def _open(self, scope: UiScope, request: SendRequest) -> OpenedTarget:
+        if request.address:
+            return self._direct.open(scope, request.address)
+        targets = self._context.targets
+        row = targets.resolve(request.chat)
+        self._context.recipients.require_thread(row.chat.thread_id)
+        require_meeting_ok(row, request.group_ok)
+        opened = targets.open(row)
+        require_size_ok(row, opened.members, request.group_ok, self._max_members)
+        return opened
 
     def _refuse_duplicate(self, target: OpenedTarget, text: str) -> None:
         self._duplicates.check(target.thread_id, text)
@@ -212,46 +233,48 @@ class TeamsSender:
                 quote = self._quoter.add_quote(prepared.thread_id, prepared.quoted).in_box
             commit = self._insert(prepared, quote, before, deadline)
         except Exception as error:
-            note = self._clean_up(error, prepared.thread_id, box, quote, prepared.text)
+            note = self._clean_up(error, prepared.target, box, quote, prepared.text)
             if note:
                 error.add_note(note)
             raise
         return self._commit(prepared, box, quote, commit, before, deadline)
 
     def _insert(self, prepared: Prepared, quote: str, before: int, deadline: Deadline) -> Commit:
-        box = self._box.locate(self._context.targets.now(prepared.thread_id))
+        box = self._box.locate(self._context.targets.confirmed(prepared.target))
         self._box.write(box, prepared.text)
-        root = self._unsent(prepared.thread_id, before)
+        root = self._unsent(prepared.target, before)
         shown = strip_quote(self._box.read(self._box.locate(root)), quote)
         self._guard.verify_written(prepared.review.draft, shown, "")
-        root = self._unsent(prepared.thread_id, before)
+        root = self._unsent(prepared.target, before)
         if deadline.expired():
             raise UiTimeoutError(OUT_OF_TIME)
         commit = choose_commit(root)
         self._box.require_commit_target(self._box.locate(root), commit)
         return commit
 
-    def _clean_up(self, error: Exception, thread_id: str, box: Node, quote: str, text: str) -> str:
+    def _clean_up(
+        self, error: Exception, target: OpenedTarget, box: Node, quote: str, text: str
+    ) -> str:
         if isinstance(error, SendRefusedError):
             return EARLY_KEPT_NOTE
-        if not self._still_open(thread_id):
+        if not self._still_open(target):
             return KEPT_NOTE
-        if self._box.discard(box, quote, text, lambda: self._still_open(thread_id)):
+        if self._box.discard(box, quote, text, lambda: self._still_open(target)):
             return DISCARDED_NOTE
-        if not self._still_open(thread_id):
+        if not self._still_open(target):
             return SWITCHED_NOTE
         return "" if self._box.is_clear(box) else KEPT_NOTE
 
-    def _still_open(self, thread_id: str) -> bool:
+    def _still_open(self, target: OpenedTarget) -> bool:
         try:
-            self._context.targets.now(thread_id)
+            self._context.targets.confirmed(target)
         except OfficeError:
             return False
         return True
 
-    def _unsent(self, thread_id: str, before: int) -> Node:
+    def _unsent(self, target: OpenedTarget, before: int) -> Node:
         targets = self._context.targets
-        root = targets.now(thread_id)
+        root = targets.confirmed(target)
         if sent_early(targets.messages(root), before):
             raise SendRefusedError(EARLY_SEND)
         return root
@@ -294,13 +317,16 @@ class TeamsSender:
 
     def _sent(self, prepared: Prepared, before: int, quoted: bool) -> Message | None:
         root = self._context.gateway.snapshot()
-        if open_thread_id(root) != prepared.thread_id:
+        if shown_thread(root) != prepared.thread_id:
             return None
         messages = self._context.targets.messages(root)
         return find_sent(messages, before, prepared.text, quoted)
 
     def _missing(self, prepared: Prepared, before: int, timeout: float) -> str:
         root = self._context.gateway.snapshot()
+        shown = shown_thread(root)
+        if shown != prepared.thread_id:
+            return f"Teams shows {shown or 'no chat'} now instead of the chat {prepared.thread_id}"
         others = newer_own(self._context.targets.messages(root), before)
         if others:
             ids = ", ".join(message.id for message in others)

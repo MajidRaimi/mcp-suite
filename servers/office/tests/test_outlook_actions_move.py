@@ -100,16 +100,17 @@ def test_move_uses_a_recent_folder_item_when_the_name_is_unique() -> None:
 
 
 def test_move_through_the_sheet_picks_once_and_confirms() -> None:
-    rig = actions_rig({"m1": atlas(unread=True)})
+    rig = actions_rig({"m1": atlas()})
     rig.actions.targets = (target("Travel"), target("Travel", "On My Computer"))
 
     result = rig.service.move([rig.key("m1")], "Travel", None, rig.deadline())
 
-    assert result.items[0].detail == "moved to jane@example.com/Travel with the Move sheet"
+    assert result.items[0].detail == (
+        "moved to jane@example.com/Travel with the Move sheet; it left the list, "
+        "'jane@example.com/Travel' was not opened to check it"
+    )
     assert rig.visible() == [
         "select:m1",
-        "menu_titles:Message",
-        "menu:Message > Mark as Unread",
         "menu_titles:Message > Move",
         "open_sheet",
         "filter:Travel",

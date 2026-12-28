@@ -1,40 +1,64 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from office_mcp.features.outlook.actions.reaction_tools import ReactionTools
 from office_mcp.features.outlook.mail import descriptions as text
+from office_mcp.features.outlook.mail.filters import SearchFilters, filter_day
+from office_mcp.features.outlook.mail.listing_filters import FilterName, with_filter
+from office_mcp.features.outlook.mail.message_files import MessageFormat
+from office_mcp.features.outlook.mail.records import (
+    Page,
+    Record,
+    draft_record,
+    email_record,
+    page_record,
+)
 from office_mcp.features.outlook.mail.search import SearchArea
 from office_mcp.features.outlook.mail.service import MailService
-from office_mcp.features.outlook.service import MailView
+from office_mcp.features.outlook.people.contact_tools import ContactTools
+from office_mcp.features.outlook.service import Listing, ListRequest, MailView
 from office_mcp.shared.owner import Owner
 from office_mcp.shared.registry import (
-    EXPERIMENTAL_PREFIX,
     Effect,
-    Stability,
     ToolGroup,
     ToolSpec,
 )
 from office_mcp.shared.runner import Deadline, Lazy, Runner
 from office_mcp.shared.settings import Settings
 
-Record = dict[str, Any]
+SAVE_BUDGET = 90.0
+Day = Annotated[str | None, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
+PeopleSource = Literal["suggestions", "contacts"]
+NAME_OR_MESSAGE = "pass name for one attachment or message for the whole mail, not both"
+QUEUE_SECONDS = 5.0
 ViewName = Literal["current", "focused", "other", "both"]
 ScopeName = Literal["folder", "subfolders", "mailbox", "all"]
 Ref = Annotated[str, Field(min_length=1, max_length=512)]
 FolderName = Annotated[str, Field(min_length=1, max_length=256)]
+SearchText = Annotated[str, Field(min_length=1, max_length=256)]
+Offset = Annotated[int, Field(ge=0, le=10000)]
 
 
 class MailTools:
     def __init__(
-        self, runner: Runner, mail: Lazy[MailService], owner: Owner, settings: Settings
+        self,
+        runner: Runner,
+        mail: Lazy[MailService],
+        owner: Owner,
+        settings: Settings,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._runner = runner
         self._mail = mail
         self._owner = owner
         self._settings = settings
+        self._clock = clock
 
     def specs(self) -> list[ToolSpec]:
         specs = [
@@ -51,16 +75,25 @@ class MailTools:
                 ToolSpec(
                     name="outlook_save_attachment",
                     function=self.outlook_save_attachment,
-                    description=EXPERIMENTAL_PREFIX + text.OUTLOOK_SAVE_ATTACHMENT,
+                    description=text.OUTLOOK_SAVE_ATTACHMENT,
                     group=ToolGroup.ORGANIZE,
                     effect=Effect.WRITES_LOCAL,
-                    stability=Stability.EXPERIMENTAL,
                 )
             )
-        return specs
+        contacts = Lazy(lambda: self._mail.get().contacts())
+        reactions = Lazy(lambda: self._mail.get().reactions())
+        return [
+            *specs,
+            *ContactTools(self._runner, contacts, self._owner).specs(),
+            *ReactionTools(self._runner, reactions, self._owner).specs(),
+        ]
 
-    def outlook_folders(self) -> list[Record]:
-        return self._read(lambda mail, _: [folder.to_record() for folder in mail.folders()])
+    def outlook_folders(self, offset: Offset = 0) -> Record:
+        return self._page(
+            lambda mail, _: Page(
+                tuple(item.to_record() for item in mail.folders()[offset:]), offset
+            )
+        )
 
     def outlook_conversations(
         self,
@@ -70,15 +103,20 @@ class MailTools:
         limit: Annotated[int, Field(ge=0, le=500)] = 50,
         load_more: Annotated[int, Field(ge=0, le=20)] = 0,
         view: ViewName = "current",
-    ) -> list[Record]:
-        return self._read(
-            lambda mail, deadline: [
-                summary.to_record()
-                for summary in mail.conversations(
-                    folder, unread_only, days, limit, load_more, MailView(view), deadline
-                )
-            ]
-        )
+        offset: Offset = 0,
+        filter: FilterName | None = None,
+        category: Annotated[str | None, Field(min_length=1, max_length=256)] = None,
+        refresh: bool = False,
+    ) -> Record:
+        asked = ListRequest(folder, unread_only, days, limit, offset, load_more, MailView(view))
+        request = with_filter(asked, filter, category)
+
+        def work(mail: MailService, deadline: Deadline) -> Page:
+            if refresh:
+                mail.refresh(folder)
+            return listed(mail.listing(request, deadline))
+
+        return {"filter": filter, "category": category, **self._page(work)}
 
     def outlook_read(
         self,
@@ -87,33 +125,72 @@ class MailTools:
         keep_unread: bool = True,
         max_body: Annotated[int, Field(ge=1, le=100000)] = 20000,
         max_messages: Annotated[int, Field(ge=1, le=100)] = 20,
+        message: Annotated[int | None, Field(ge=1, le=100)] = None,
+        body_offset: Annotated[int, Field(ge=0)] = 0,
+        details: bool = False,
     ) -> Record:
-        return self._read(
-            lambda mail, _: mail.read(ref, folder, keep_unread, max_body, max_messages).to_record()
-        )
+        def work(mail: MailService, _deadline: Deadline) -> Record:
+            if mail.is_draft(ref, folder):
+                return draft_record(mail.read_draft(ref, folder), mail.warnings())
+            email = mail.read(
+                ref, folder, keep_unread, max_body, max_messages, body_offset, message, details
+            )
+            return email_record(email, mail.warnings())
+
+        return self._read(work)
 
     def outlook_search(
         self,
-        query: Annotated[str, Field(min_length=1, max_length=256)],
+        query: Annotated[str, Field(max_length=256)] = "",
         scope: ScopeName = "mailbox",
         folder: FolderName | None = None,
         limit: Annotated[int, Field(ge=1, le=200)] = 25,
         load_more: Annotated[int, Field(ge=0, le=10)] = 0,
+        offset: Offset = 0,
+        sender: SearchText | None = None,
+        recipient: SearchText | None = None,
+        subject: SearchText | None = None,
+        since: Day = None,
+        until: Day = None,
+        has_attachments: bool | None = None,
+        unread: bool | None = None,
+        flagged: bool | None = None,
     ) -> Record:
-        return self._read(
-            lambda mail, deadline: mail.search(
-                query, SearchArea(scope), folder, limit, load_more, deadline
-            ).to_record()
-        )
+        applied: dict[str, str] = {}
+
+        def work(mail: MailService, deadline: Deadline) -> Page:
+            filters = SearchFilters(
+                sender,
+                recipient,
+                subject,
+                filter_day("since", since),
+                filter_day("until", until),
+                has_attachments,
+                unread,
+                flagged,
+            )
+            applied.update((name, how.value) for name, how in filters.applied().items())
+            found = mail.search(
+                query, SearchArea(scope), folder, limit, load_more, deadline, offset, filters
+            )
+            return listed(Listing(found.results, found.offset, found.more))
+
+        page = self._page(work)
+        return {"query": query, "scope": scope, "applied": applied, **page}
 
     def outlook_people(
         self,
         query: Annotated[str, Field(min_length=2, max_length=100)],
         limit: Annotated[int, Field(ge=1, le=20)] = 8,
-    ) -> list[Record]:
-        return self._read(
-            lambda mail, _: [contact.to_record() for contact in mail.people(query, limit)]
-        )
+        source: PeopleSource = "suggestions",
+    ) -> Record:
+        def work(mail: MailService, deadline: Deadline) -> Page:
+            if source == "contacts":
+                found = mail.saved_contacts(query, limit, deadline)
+                return whole([item.to_record() for item in found])
+            return whole([item.to_record() for item in mail.people(query, limit)])
+
+        return self._page(work)
 
     def outlook_needs_reply(
         self,
@@ -121,12 +198,18 @@ class MailTools:
         folder: FolderName = "Inbox",
         view: ViewName = "both",
         limit: Annotated[int, Field(ge=1, le=100)] = 30,
-    ) -> list[Record]:
-        return self._read(
-            lambda mail, deadline: [
-                item.to_record()
-                for item in mail.needs_reply(days, folder, MailView(view), limit, deadline)
-            ]
+        offset: Offset = 0,
+    ) -> Record:
+        end = offset + limit
+        return self._page(
+            lambda mail, deadline: cut(
+                [
+                    item.to_record()
+                    for item in mail.needs_reply(days, folder, MailView(view), end + 1, deadline)
+                ],
+                offset,
+                end,
+            )
         )
 
     def outlook_follow_ups(
@@ -134,23 +217,40 @@ class MailTools:
         min_days: Annotated[int, Field(ge=0, le=30)] = 2,
         max_days: Annotated[int, Field(ge=1, le=60)] = 14,
         limit: Annotated[int, Field(ge=1, le=100)] = 30,
-    ) -> list[Record]:
-        return self._read(
-            lambda mail, deadline: [
-                item.to_record() for item in mail.follow_ups(min_days, max_days, limit, deadline)
-            ]
+        offset: Offset = 0,
+    ) -> Record:
+        end = offset + limit
+        return self._page(
+            lambda mail, deadline: cut(
+                [
+                    item.to_record()
+                    for item in mail.follow_ups(min_days, max_days, end + 1, deadline)
+                ],
+                offset,
+                end,
+            )
         )
 
     def outlook_save_attachment(
         self,
         ref: Ref,
-        name: Annotated[str, Field(min_length=1, max_length=512)],
+        name: Annotated[str | None, Field(min_length=1, max_length=512)] = None,
         folder: FolderName | None = None,
         keep_unread: bool = True,
+        message: MessageFormat | None = None,
     ) -> Record:
-        return self._runner.write(
-            lambda _: self._mail.get().save_attachment(ref, name, folder, keep_unread).to_record()
-        )
+        if name is not None and message is not None:
+            raise ToolError(NAME_OR_MESSAGE)
+
+        def work(deadline: Deadline) -> Record:
+            mail = self._mail.get()
+            if message is not None:
+                return mail.save_message(ref, message, folder, keep_unread).to_record()
+            if name is not None:
+                return mail.save_attachment(ref, name, folder, keep_unread).to_record()
+            return mail.save_all_attachments(ref, folder, keep_unread, deadline).to_record()
+
+        return self._runner.write(work, SAVE_BUDGET)
 
     def _read_spec(
         self,
@@ -166,5 +266,40 @@ class MailTools:
             effect=effect,
         )
 
-    def _read[T](self, work: Callable[[MailService, Deadline], T]) -> T:
-        return self._runner.read(lambda deadline: work(self._mail.get(), deadline))
+    def _read(self, work: Callable[[MailService, Deadline], Record]) -> Record:
+        asked = self._clock()
+
+        def run(deadline: Deadline) -> Record:
+            waited = self._clock() - asked
+            mail = self._mail.get()
+            mail.warnings()
+            record = work(mail, deadline)
+            if waited < QUEUE_SECONDS:
+                return record
+            return {**record, "warnings": [*record["warnings"], queued_note(waited)]}
+
+        return self._runner.read(run)
+
+    def _page(self, work: Callable[[MailService, Deadline], Page]) -> Record:
+        def run(mail: MailService, deadline: Deadline) -> Record:
+            page = work(mail, deadline)
+            return page_record(page, mail.warnings())
+
+        return self._read(run)
+
+
+def queued_note(waited: float) -> str:
+    return f"this call waited {waited:.0f} s in line behind another office action"
+
+
+def whole(records: list[Record]) -> Page:
+    return Page(tuple(records))
+
+
+def cut(records: list[Record], start: int, end: int) -> Page:
+    return Page(tuple(records[start:end]), start, len(records) > end)
+
+
+def listed(listing: Listing) -> Page:
+    records = tuple(summary.to_record() for summary in listing.summaries)
+    return Page(records, listing.offset, listing.more)
