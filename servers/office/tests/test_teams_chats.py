@@ -40,7 +40,7 @@ def chat_list() -> Node:
             [
                 chat_row(
                     "19:g@thread.v2",
-                    "Ops Alerts",
+                    "Atlas Alerts",
                     "Workflows: Sent a card",
                     "6:32 AM",
                     kind="Group chat",
@@ -76,7 +76,7 @@ def test_parses_rows_with_sections_kinds_and_flags() -> None:
         "Alice Example",
         "Bob Sample",
         "Carol Test",
-        "Ops Alerts",
+        "Atlas Alerts",
         "Team Chat",
         "Project Sync Team",
     ]
@@ -144,6 +144,33 @@ def test_switches_to_chat_app_when_list_is_hidden() -> None:
 
     assert gateway.pressed == ["chat-app"]
     assert len(rows) == 7
+
+
+def test_the_chat_list_is_awaited_and_the_rail_pressed_only_when_needed() -> None:
+    loading = teams_window("Chat", [], [])
+    gateway = FakeTeamsGateway([*[loading] * 9, chat_list()])
+
+    assert len(chat_service(gateway).rows()) == 7
+    assert gateway.pressed == []
+
+
+class TrappedGateway(FakeTeamsGateway):
+    def close_popups(self) -> int:
+        self.show(chat_list())
+        return super().close_popups()
+
+
+def test_a_popup_that_hides_the_chat_list_is_closed() -> None:
+    trapped = Node(role="AXWindow", title="Chat", children=(Node(role="AXMenu"),))
+    gateway = TrappedGateway([trapped])
+
+    assert len(chat_service(gateway).rows()) == 7
+
+
+def test_the_unsent_new_message_row_is_not_a_chat() -> None:
+    draft = chat_row("newchat", "New message", "", "")
+
+    assert parse_chats(teams_window("Chat | New Message", [draft], []), TODAY) == []
 
 
 def test_needs_reply_skips_mine_muted_self_and_old() -> None:

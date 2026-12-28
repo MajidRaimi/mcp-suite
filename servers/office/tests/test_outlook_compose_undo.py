@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from fakes.p3_compose import FakeCompose, compose_rig
 
-from office_mcp.features.outlook.compose.service import NewMail
+from office_mcp.features.outlook.compose.mails import NewMail
 from office_mcp.shared.errors import ActionNotVerifiedError, TargetNotFoundError
 
 SUBJECT = "[mcp-suite test] T2"
@@ -23,6 +23,17 @@ def test_undo_within_the_window_discards_the_reopened_draft() -> None:
     assert rig.compose.calls[-2:] == ["undo_send", "discard"]
     assert rig.compose.open == []
     assert rig.sends.last(60) is None
+
+
+def test_undo_returns_only_the_warnings_of_its_own_call() -> None:
+    rig = compose_rig(compose=FakeCompose(undo_enabled=True, reopen_subject=SUBJECT))
+    rig.service.send(NewMail(to=("jane@example.com",), subject=SUBJECT, body="Hi"), rig.deadline())
+    rig.notices.add(("left over from another call",))
+    rig.compose.on_undo = lambda: rig.notices.add(("the Outlook view was not put back",))
+
+    result = rig.service.undo_send()
+
+    assert result.notes == ("the Outlook view was not put back",)
 
 
 def test_undo_after_thirty_seconds_does_nothing() -> None:
@@ -52,7 +63,7 @@ def test_undo_refused_when_outlook_no_longer_offers_it() -> None:
     rig = compose_rig(compose=FakeCompose(undo_enabled=False))
     rig.service.send(NewMail(to=("jane@example.com",), subject=SUBJECT, body="Hi"), rig.deadline())
 
-    with pytest.raises(ActionNotVerifiedError, match="no longer offers"):
+    with pytest.raises(ActionNotVerifiedError, match="nothing can be undone"):
         rig.service.undo_send()
 
     assert "undo_send" not in rig.compose.calls

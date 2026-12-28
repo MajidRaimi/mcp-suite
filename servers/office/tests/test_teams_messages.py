@@ -72,7 +72,7 @@ def test_message_without_content_node_strips_author_and_stamp() -> None:
     )
     messages = parse_messages(
         teams_window(
-            "Chat | Ops Alerts",
+            "Chat | Atlas Alerts",
             [],
             [Node(role="AXHeading", title="Alert fired by Workflows", value="4"), card],
         ),
@@ -84,9 +84,13 @@ def test_message_without_content_node_strips_author_and_stamp() -> None:
     assert messages[0].sent_at == ""
 
 
+def opened_bob(messages: list[Node]) -> Node:
+    return teams_window("Chat | Bob Sample", ROWS, messages, thread="19:b")
+
+
 def test_read_opens_the_chat_when_another_is_showing() -> None:
-    before = teams_window("Chat | Alice Example", ROWS, [])
-    after = teams_window("Chat | Bob Sample", ROWS, bob_messages())
+    before = teams_window("Chat | Alice Example", ROWS, [], thread="19:a")
+    after = teams_window("Chat | Bob Sample", ROWS, bob_messages(), thread="19:b")
     gateway = FakeTeamsGateway([before, before])
     gateway.on_press = lambda _node: gateway.screens.extend([after])
 
@@ -99,7 +103,7 @@ def test_read_opens_the_chat_when_another_is_showing() -> None:
 
 
 def test_read_does_not_click_when_chat_is_already_open() -> None:
-    gateway = FakeTeamsGateway([teams_window("Chat | Bob Sample", ROWS, bob_messages())])
+    gateway = FakeTeamsGateway([opened_bob(bob_messages())])
 
     conversation = message_service(gateway).read("bob", limit=0, older=0)
 
@@ -108,7 +112,7 @@ def test_read_does_not_click_when_chat_is_already_open() -> None:
 
 
 def test_read_trusts_the_header_thread_id_over_the_title() -> None:
-    stale_title = teams_window("Chat | Bob Sample", ROWS, bob_messages(), thread="19:a")
+    stale_title = teams_window("Chat | Bob Sample", ROWS, [], thread="19:a")
     opened = teams_window("Chat", ROWS, bob_messages(), thread="19:b")
     gateway = FakeTeamsGateway([stale_title, stale_title])
     gateway.on_press = lambda _node: gateway.screens.extend([opened])
@@ -120,8 +124,8 @@ def test_read_trusts_the_header_thread_id_over_the_title() -> None:
 
 
 def test_read_loads_older_messages_by_scrolling() -> None:
-    newer = teams_window("Chat | Bob Sample", ROWS, bob_messages()[3:])
-    older = teams_window("Chat | Bob Sample", ROWS, bob_messages())
+    newer = opened_bob(bob_messages()[3:])
+    older = opened_bob(bob_messages())
     gateway = FakeTeamsGateway([newer, newer, newer, older])
 
     conversation = message_service(gateway).read("bob", limit=0, older=3)

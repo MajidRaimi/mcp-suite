@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from enum import StrEnum
 
 from office_mcp.shared.recipients import is_email
+from office_mcp.shared.text import normalize
 from office_mcp.shared.windows import WindowProbe
 
 STANDARD_WINDOW = "AXStandardWindow"
@@ -16,6 +19,8 @@ SEARCHING_PREFIX = "Searching"
 CALENDAR_TITLE = "Calendar"
 TITLE_SEPARATOR = " • "
 SEARCHING_TITLE = re.compile(r'^Searching\s+"(?P<account>[^"]+)"')
+TAB_PREFIX = re.compile(r"^(?P<tab>Focused|Other)\s+(?P<folder>\S.*)$", re.IGNORECASE)
+TABBED_FOLDER = "inbox"
 
 
 class OutlookWindow(StrEnum):
@@ -34,6 +39,11 @@ class OutlookMode(StrEnum):
 class OutlookModule(StrEnum):
     MAIL = "Mail"
     CALENDAR = "Calendar"
+    PEOPLE = "People"
+    FAVORITES = "Favorites"
+    TO_DO = "To Do"
+    ORG_EXPLORER = "Org Explorer"
+    ONEDRIVE = "OneDrive"
 
 
 class FocusedTab(StrEnum):
@@ -60,9 +70,7 @@ def detect_mode(probe: WindowProbe) -> OutlookMode:
         label.startswith(CALENDAR_VIEW) for label in probe.landmarks
     ):
         return OutlookMode.CALENDAR
-    if MESSAGE_LIST in probe.landmarks or TITLE_SEPARATOR in probe.title:
-        return OutlookMode.MAIL
-    return OutlookMode.OTHER
+    return OutlookMode.MAIL if MESSAGE_LIST in probe.landmarks else OutlookMode.OTHER
 
 
 def account_from_title(title: str) -> str | None:
@@ -75,6 +83,29 @@ def account_from_title(title: str) -> str | None:
     return candidate if is_email(candidate) else None
 
 
-def folder_from_title(title: str) -> str:
-    folder, separator, _ = title.partition(TITLE_SEPARATOR)
-    return folder.strip() if separator else ""
+@dataclass(frozen=True)
+class MailTitle:
+    folder: str
+    tab: FocusedTab | None = None
+    account: str | None = None
+
+
+def parse_title(title: str, folders: Callable[[], Iterable[str]] = tuple) -> MailTitle:
+    account = account_from_title(title)
+    shown = shown_name(title, account)
+    match = TAB_PREFIX.match(shown)
+    if match is None:
+        return MailTitle(folder=shown, account=account)
+    known = {normalize(name) for name in folders()}
+    folder = match["folder"].strip()
+    if normalize(shown) in known or normalize(folder) not in known | {TABBED_FOLDER}:
+        return MailTitle(folder=shown, account=account)
+    return MailTitle(folder=folder, tab=FocusedTab(match["tab"].casefold()), account=account)
+
+
+def shown_name(title: str, account: str | None) -> str:
+    if SEARCHING_TITLE.match(title.strip()):
+        return ""
+    split = title.rpartition if account is not None else title.partition
+    first, separator, _ = split(TITLE_SEPARATOR)
+    return first.strip() if separator else ""

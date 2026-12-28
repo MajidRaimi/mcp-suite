@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
@@ -23,10 +24,14 @@ MAX_PORT = 65535
 LOCALTIME_PATH = "/etc/localtime"
 ZONEINFO_MARKER = "zoneinfo/"
 ALL = "all"
+LABEL_SEPARATOR = ">"
+MAX_LABEL_LEVELS = 3
 TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
 FALSE_WORDS = frozenset({"0", "false", "no", "off"})
 DEFAULT_PERSONA_FILE = Path("~/.config/office-mcp/persona.md")
 DEFAULT_LOCK_FILE = Path("~/Library/Caches/office-mcp/ui.lock")
+DOWNLOADS_FOLDER = Path("~/Downloads")
+HIDDEN_PREFIX = "."
 DEFAULT_SELF_CHAT_THREAD = "48:notes"
 DEFAULT_ACTION_TIMEOUT = 12.0
 DEFAULT_IDLE_SECONDS = 1.5
@@ -67,10 +72,13 @@ class Settings:
     download_dir: Path | None
     teams_max_members: int
     owner_email: str | None
+    default_sensitivity: tuple[str, ...] = ()
+    upload_dir: Path | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
         env = os.environ if environ is None else environ
+        download_dir = parse_folder(env_value(env, "DOWNLOAD_DIR"), f"{PREFIX}DOWNLOAD_DIR")
         return cls(
             zone=resolve_zone(env_value(env, "TIMEZONE"), env),
             host=env_value(env, "HOST") or DEFAULT_HOST,
@@ -119,7 +127,7 @@ class Settings:
                 minimum=1,
                 maximum=300,
             ),
-            download_dir=parse_download_dir(env_value(env, "DOWNLOAD_DIR")),
+            download_dir=download_dir,
             teams_max_members=parse_int(
                 env_value(env, "TEAMS_MAX_MEMBERS"),
                 f"{PREFIX}TEAMS_MAX_MEMBERS",
@@ -128,6 +136,10 @@ class Settings:
                 maximum=MAX_TEAMS_MEMBERS,
             ),
             owner_email=parse_owner_email(env_value(env, "OWNER_EMAIL")),
+            default_sensitivity=parse_label_path(
+                env_value(env, "DEFAULT_SENSITIVITY"), f"{PREFIX}DEFAULT_SENSITIVITY"
+            ),
+            upload_dir=parse_upload_dir(env_value(env, "UPLOAD_DIR"), download_dir),
         )
 
 
@@ -263,13 +275,35 @@ def parse_path(raw: str | None, default: Path) -> Path:
     return Path(raw.strip()).expanduser()
 
 
-def parse_download_dir(raw: str | None) -> Path | None:
+def parse_folder(raw: str | None, name: str) -> Path | None:
     if raw is None or not raw.strip():
         return None
     path = Path(raw.strip()).expanduser()
     if not path.is_absolute():
-        raise SettingsError(f"{PREFIX}DOWNLOAD_DIR must be an absolute path, got {raw!r}")
+        raise SettingsError(f"{name} must be an absolute path, got {raw!r}")
     return path
+
+
+def parse_upload_dir(raw: str | None, download_dir: Path | None) -> Path | None:
+    name = f"{PREFIX}UPLOAD_DIR"
+    folder = parse_folder(raw, name)
+    if folder is None:
+        return None
+    path = Path(os.path.normpath(folder))
+    if path.parent != DOWNLOADS_FOLDER.expanduser() or path.name.startswith(HIDDEN_PREFIX):
+        raise SettingsError(
+            f"{name} must be a visible folder directly inside {DOWNLOADS_FOLDER}, got {raw!r}"
+        )
+    if download_dir is not None and folder_key(path) == folder_key(download_dir):
+        raise SettingsError(
+            f"{name} must differ from {PREFIX}DOWNLOAD_DIR, so that a received file is never "
+            "ready to send"
+        )
+    return path
+
+
+def folder_key(path: Path) -> str:
+    return unicodedata.normalize("NFC", os.path.normpath(path)).casefold()
 
 
 def parse_seconds(
@@ -296,6 +330,18 @@ def parse_int(raw: str | None, name: str, default: int, minimum: int, maximum: i
     if not minimum <= number <= maximum:
         raise SettingsError(f"{name} must be between {minimum} and {maximum}, got {number}")
     return number
+
+
+def parse_label_path(raw: str | None, name: str) -> tuple[str, ...]:
+    if raw is None or not raw.strip():
+        return ()
+    labels = tuple(label.strip() for label in raw.split(LABEL_SEPARATOR))
+    if len(labels) > MAX_LABEL_LEVELS or not all(labels):
+        raise SettingsError(
+            f"{name} must be a label or a menu path such as Internal > Staff only, with at most "
+            f"{MAX_LABEL_LEVELS} parts, got {raw!r}"
+        )
+    return labels
 
 
 def parse_owner_email(raw: str | None) -> str | None:

@@ -7,6 +7,11 @@ from office_mcp.shared.events import Shortcut
 from office_mcp.shared.node import Node
 
 
+def same_node(root: Node, node: Node) -> Node:
+    shown = root.find(lambda item: bool(item.dom_id) and item.dom_id == node.dom_id)
+    return shown if shown is not None else Node(role="")
+
+
 class FakeTeamsGateway:
     def __init__(self, screens: list[Node], on_press: Callable[[Node], None] | None = None) -> None:
         self.screens = screens
@@ -20,10 +25,14 @@ class FakeTeamsGateway:
         self.popups_closed = 0
         self.close_calls = 0
         self.snapshots = 0
+        self.open_state: dict[object, bool] = {}
 
     def snapshot(self) -> Node:
         self.snapshots += 1
         return self.screens[0] if len(self.screens) == 1 else self.screens.pop(0)
+
+    def look(self, node: Node) -> Node:
+        return same_node(self.snapshot(), node)
 
     def show(self, *screens: Node) -> None:
         self.screens[:] = list(screens)
@@ -60,3 +69,9 @@ class FakeTeamsGateway:
         if node.handle is None:
             raise ElementNotFoundError("no handle")
         return node.handle
+
+    def expanded(self, node: Node) -> bool | None:
+        return self.open_state.get(node.handle)
+
+    def pressable(self, node: Node) -> bool:
+        return node.handle is not None

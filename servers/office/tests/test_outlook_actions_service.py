@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
+from fakes.drivers import FAKE_TODAY
 from fakes.p2_outlook import (
     ARCHIVE,
     DELETE,
     MARK_READ,
     MARK_UNREAD,
+    ActionsRig,
+    Mail,
+    OrganizeOutlook,
     actions_rig,
     atlas,
     deleted_items_alert,
@@ -14,12 +20,14 @@ from fakes.p2_outlook import (
 )
 
 from office_mcp.features.outlook.actions.service import validated_keys
-from office_mcp.features.outlook.rows import SearchScope, SearchState
+from office_mcp.features.outlook.listing import parse_rows
+from office_mcp.features.outlook.rows import FolderLocator, SearchScope, SearchState
 from office_mcp.features.outlook.window import OutlookMode
 from office_mcp.shared.errors import ForbiddenActionError, TargetError
 from office_mcp.shared.events import Key, Modifier, Shortcut
 from office_mcp.shared.focus import FocusOutcome
 from office_mcp.shared.node import Node
+from office_mcp.shared.results import ItemResult
 from office_mcp.shared.runner import Deadline
 
 
@@ -77,6 +85,69 @@ def test_duplicated_key_fails_that_item_without_acting() -> None:
     assert not any(call.startswith(("row_action", "menu:", "select:")) for call in rig.visible())
 
 
+def test_one_of_two_look_alikes_can_be_moved_by_its_own_key() -> None:
+    rig = actions_rig({"m1": atlas(), "m2": atlas(), "m3": lunch()})
+    rows = parse_rows(rig.outlook.listed(), FAKE_TODAY)
+
+    result = rig.service.move([rows[1].summary.key], "other", None, rig.deadline())
+
+    assert result.items[0].ok is True
+    assert set(rig.outlook.mails) == {"m1", "m3"}
+
+
+def archive_after(change: Callable[[OrganizeOutlook], None], *others: Mail) -> ItemResult:
+    mails = {"m1": atlas(), **{f"n{index}": mail for index, mail in enumerate(others)}}
+    rig = actions_rig(mails)
+    rig.outlook.actions = {"m1": ("Archive",)}
+    rig.outlook.row_archive_works = False
+    rig.outlook.after_archive = change
+    return rig.service.archive([rig.key("m1")], None, rig.deadline()).items[0]
+
+
+def test_a_list_that_goes_blank_does_not_prove_an_archive() -> None:
+    item = archive_after(lambda outlook: outlook.mails.clear(), offsite(), lunch())
+
+    assert (item.ok, item.verified) == (False, False)
+    assert "check 'Archive' before trying again" in item.detail
+
+
+def test_the_last_conversation_of_a_folder_leaves_an_empty_list_behind() -> None:
+    item = archive_after(lambda outlook: outlook.mails.clear())
+
+    assert (item.ok, item.verified) == (True, True)
+
+
+def test_a_missing_message_list_does_not_prove_an_archive() -> None:
+    def hide(outlook: OrganizeOutlook) -> None:
+        outlook.mails.clear()
+        outlook.mode_value = OutlookMode.OTHER
+
+    assert archive_after(hide).verified is False
+
+
+def test_a_new_reply_that_changes_the_key_does_not_prove_an_archive() -> None:
+    def reply(outlook: OrganizeOutlook) -> None:
+        outlook.mails["m1"].time = "9:20 AM"
+        outlook.mails["m1"].preview = "One more thing"
+
+    item = archive_after(reply, offsite(), lunch())
+
+    assert (item.ok, item.verified) == (False, False)
+
+
+def test_a_search_result_that_moved_to_another_folder_counts_as_archived() -> None:
+    rig = actions_rig({"m1": atlas(folder="Inbox"), "m2": offsite()})
+    rig.outlook.search = SearchState("atlas", SearchScope.MAILBOX)
+    rig.outlook.mode_value = OutlookMode.SEARCH
+    rig.outlook.actions = {"m1": ("Archive",)}
+    rig.outlook.row_archive_works = False
+    rig.outlook.after_archive = lambda outlook: setattr(outlook.mails["m1"], "folder", "Archive")
+
+    result = rig.service.archive([rig.key("m1")], None, rig.deadline())
+
+    assert result.items[0].verified is True
+
+
 def test_archive_uses_the_row_action_and_never_selects() -> None:
     rig = actions_rig({"m1": atlas(unread=True), "m2": offsite()})
     rig.outlook.actions = {"m1": ("Settings...", "Archive")}
@@ -86,7 +157,9 @@ def test_archive_uses_the_row_action_and_never_selects() -> None:
 
     item = result.items[0]
     assert (item.ok, item.verified, item.location) == (True, True, "Archive")
-    assert item.detail == "archived with the row action"
+    assert item.detail == (
+        "archived with the row action; it left the list, 'Archive' was not opened to check it"
+    )
     assert rig.visible() == ["row_action:m1:Archive"]
     assert result.focus is FocusOutcome.RESTORED
 
@@ -103,6 +176,7 @@ def test_archive_falls_back_to_the_menu_and_keeps_the_unread_state() -> None:
         "menu_titles:Message",
         "menu:Message > Mark as Unread",
         "menu:Message > Archive",
+        "select:Archive",
     ]
     assert rig.actions.presses[-1] == (ARCHIVE, Shortcut(Key.E, Modifier.CONTROL))
 
@@ -130,7 +204,8 @@ def test_delete_presses_the_exact_delete_item_and_reports_the_message_count() ->
     record = rig.service.delete([key], None, rig.deadline()).to_record()
 
     assert record["moved_to"] == "Deleted Items"
-    assert record["results"][0]["detail"] == "3 messages moved to Deleted Items"
+    detail = record["results"][0]["detail"]
+    assert detail.startswith("3 messages moved to Deleted Items; it left the list")
     assert rig.actions.presses == [(DELETE, Shortcut(Key.DELETE, Modifier.COMMAND))]
 
 
@@ -328,14 +403,15 @@ def test_nothing_is_pressed_when_outlook_selects_a_different_row() -> None:
     assert set(rig.outlook.mails) == {"m1", "m2"}
 
 
-def test_a_conversation_whose_first_select_lands_on_a_message_is_selected_again() -> None:
+@pytest.mark.parametrize("missed", [1, 2])
+def test_a_conversation_is_selected_again_after_a_select_landed_on_a_message(missed: int) -> None:
     rig = actions_rig({"m1": atlas(), "m2": offsite()})
-    rig.outlook.first_select_lands_on_child = {"m1"}
+    rig.outlook.selects_landing_on_child["m1"] = missed
 
     result = rig.service.delete([rig.key("m1")], None, rig.deadline())
 
     assert result.items[0].ok is True
-    assert "child_select:m1" in rig.outlook.calls
+    assert rig.outlook.calls.count("child_select:m1") == missed
     assert set(rig.outlook.mails) == {"m2"}
 
 
@@ -365,3 +441,92 @@ def test_delete_is_refused_while_the_pane_shows_a_multi_selection() -> None:
     assert "did not select only" in result.items[0].detail
     assert rig.actions.presses == []
     assert set(rig.outlook.mails) == {"m1", "m2"}
+
+
+def test_a_batch_carries_the_outlook_warnings_of_its_own_run_only() -> None:
+    rig = actions_rig({"m1": atlas(unread=True), "m2": offsite()})
+    rig.outlook.actions = {"m1": ("Settings...", "Archive")}
+    key = rig.key("m1")
+    rig.notices.add(("left over from an earlier call",))
+
+    def clock() -> float:
+        rig.notices.add(("Sign-in needed",))
+        return 0.0
+
+    result = rig.service.archive([key], None, Deadline(clock, 60.0))
+
+    assert result.items[0].ok is True
+    assert result.to_record()["notes"] == ["Sign-in needed"]
+
+
+def moved_unread(
+    arrivals: dict[str, dict[str, Mail]], sticks: bool = True
+) -> tuple[ActionsRig, str]:
+    rig = actions_rig({"m1": atlas(unread=True), "m2": offsite()})
+    rig.outlook.arrivals = arrivals
+    rig.actions.move_titles = ("Travel", "Choose Folder...")
+    rig.actions.unread_sticks = sticks
+    [item] = rig.service.move([rig.key("m1")], "Travel", None, rig.deadline()).items
+    assert item.ok is True
+    return rig, item.detail
+
+
+def test_an_unread_mail_that_arrives_read_is_marked_unread_again() -> None:
+    rig, detail = moved_unread({"Travel": {}})
+
+    assert "found there and is unread" in detail
+    assert rig.outlook.arrivals["Travel"]["m1"].unread is True
+
+
+def test_an_unread_mail_that_is_not_found_on_arrival_is_not_claimed_unread() -> None:
+    _, detail = moved_unread({"Travel": {"m9": lunch()}, "Elsewhere": {}}, sticks=False)
+
+    assert "could not be confirmed as unread" in detail
+
+
+def test_a_read_mail_is_moved_without_opening_the_destination() -> None:
+    rig = actions_rig({"m1": atlas(), "m2": offsite()})
+    rig.actions.move_titles = ("Travel", "Choose Folder...")
+
+    rig.service.move([rig.key("m1")], "Travel", None, rig.deadline())
+
+    assert rig.outlook.folder == "Inbox"
+
+
+def test_an_unread_mail_archived_with_the_menu_stays_unread() -> None:
+    rig = actions_rig({"m1": atlas(unread=True), "m2": offsite()})
+    rig.outlook.arrivals = {"Archive": {}}
+
+    [item] = rig.service.archive([rig.key("m1")], None, rig.deadline()).items
+
+    assert "found there and is unread" in item.detail
+    assert rig.outlook.arrivals["Archive"]["m1"].unread is True
+
+
+def test_opening_the_destination_does_not_change_where_the_next_mail_is_looked_up() -> None:
+    older = {
+        f"n{index}": Mail("Jane Doe", f"Note {index}", "Yesterday", "Hi") for index in range(4)
+    }
+    far = Mail("Bob Sample", "Old offsite", "Yesterday", "Agenda", True)
+    rig = actions_rig({"m1": atlas(unread=True), **older, "m2": far, "m3": lunch()})
+    rig.outlook.arrivals = {"Travel": {}}
+    rig.actions.move_titles = ("Travel", "Choose Folder...")
+
+    result = rig.service.move([rig.key("m1"), rig.key("m2")], "Travel", None, rig.deadline())
+
+    assert [item.ok for item in result.items] == [True, True]
+    assert "m2" not in rig.outlook.mails
+
+
+def test_a_copy_in_the_destination_does_not_take_over_a_mail_of_the_source() -> None:
+    rig = actions_rig({"m1": atlas(unread=True), "m2": offsite(), "m3": lunch()})
+    rig.outlook.arrivals = {"Travel": {"copy": offsite()}}
+    rig.actions.move_titles = ("Travel", "Choose Folder...")
+    first, second = rig.key("m1"), rig.key("m2")
+    for key in (first, second):
+        rig.registry.remember([rig.row(key)], FolderLocator("Inbox"))
+
+    rig.service.move([first], "Travel", None, rig.deadline())
+
+    assert rig.registry.locate(second) == FolderLocator("Inbox")
+    assert rig.registry.locate(first) == FolderLocator("jane@example.com/Travel")

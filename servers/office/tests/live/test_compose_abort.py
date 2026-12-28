@@ -4,7 +4,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from live.conftest import LiveRig
-from office_mcp.features.outlook.compose.service import NewMail
+from office_mcp.features.outlook.compose.mails import NewMail
 from office_mcp.shared.runner import SEND_BUDGET
 
 pytestmark = pytest.mark.live

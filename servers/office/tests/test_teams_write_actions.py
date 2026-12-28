@@ -125,6 +125,26 @@ def test_delete_removes_an_own_message() -> None:
     assert ("item", MY_ANSWER, "Delete this message") in rig.world.pressed
 
 
+def test_a_dry_run_finds_the_message_and_deletes_nothing() -> None:
+    rig = writing_rig(standard_world())
+
+    result = rig.service.delete_message(BOB, MY_ANSWER, rig.deadline(), dry_run=True)
+
+    record = result.to_record()
+    assert record["status"] == "dry_run"
+    assert record["results"][0]["label"] == "Sure, looking now"
+    assert "nothing was deleted" in record["results"][0]["detail"]
+    assert rig.world.chat(BOB).messages[-1].deleted is False
+    assert rig.world.menus_opened == []
+
+
+def test_a_dry_run_refuses_messages_from_others() -> None:
+    rig = writing_rig(standard_world())
+
+    with pytest.raises(ForbiddenActionError, match="Bob Sample"):
+        rig.service.delete_message(BOB, BOB_QUESTION, rig.deadline(), dry_run=True)
+
+
 def test_delete_also_finds_a_plain_delete_item() -> None:
     world = standard_world(
         WorldOptions(menu_items={MY_ANSWER: ("Reply with quote", "Edit", "Delete")})

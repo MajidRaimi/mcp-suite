@@ -4,12 +4,15 @@ import pytest
 from fakes.clock import FakeClock
 from fakes.drivers import fake_runtime, teams_rig
 from fakes.lock import MemoryUiLock
-from fakes.p6_chats import OMAR, UnreadDesk
+from fakes.p6_chats import ALICE, OMAR, UnreadDesk
 from fakes.teams_gateway import FakeTeamsGateway
 from mcp.server.mcpserver.exceptions import ToolError
 
 from office_mcp.features.teams.reading.factory import build_teams_reading
-from office_mcp.features.teams.reading.tools import TeamsReadingTools
+from office_mcp.features.teams.reading.service import Noted
+from office_mcp.features.teams.reading.tools import TeamsReadingTools, paged
+from office_mcp.features.teams.search.models import ResultType, SearchResult
+from office_mcp.shared.node import Node
 from office_mcp.shared.owner import Owner
 from office_mcp.shared.registry import EXPERIMENTAL_PREFIX, Effect, Stability, ToolGroup
 from office_mcp.shared.runner import Lazy, Runner
@@ -74,8 +77,20 @@ def test_teams_chats_records_keep_their_fields() -> None:
     UnreadDesk(gateway)
     reading, lock = tools(gateway)
 
-    records = reading.teams_chats()
+    answer = reading.teams_chats()
 
+    records = answer["chats"]
+    assert set(answer) == {
+        "chats",
+        "returned",
+        "total",
+        "truncated",
+        "next_offset",
+        "notes",
+        "collapsed_sections",
+        "more_available",
+    }
+    assert answer["truncated"] is False and answer["next_offset"] is None
     assert [record["thread_id"] for record in records] == [OMAR, "19:alice@unq.gbl.spaces"]
     assert all(set(record) == CHAT_KEYS for record in records)
     assert lock.acquired == lock.released == 1
@@ -87,7 +102,18 @@ def test_teams_read_adds_only_new_fields_and_caps_the_limit() -> None:
 
     record = tools(gateway)[0].teams_read("omar", limit=0, older=99)
 
-    assert set(record) == {"chat", "loaded", "returned", "messages", "restored_unread", "notes"}
+    assert set(record) == {
+        "chat",
+        "loaded",
+        "returned",
+        "messages",
+        "truncated",
+        "next_before",
+        "restored_unread",
+        "notes",
+    }
+    assert record["truncated"] is False
+    assert record["next_before"] == record["messages"][0]["id"]
     assert record["returned"] == 3
     assert record["restored_unread"] is False
     assert set(record["messages"][0]) == {
@@ -105,9 +131,9 @@ def test_teams_needs_reply_uses_the_chat_list_only() -> None:
     gateway = FakeTeamsGateway([])
     UnreadDesk(gateway)
 
-    records = tools(gateway)[0].teams_needs_reply(days=7)
+    answer = tools(gateway)[0].teams_needs_reply(days=7)
 
-    assert [record["name"] for record in records] == ["Omar Haddad", "Alice Example"]
+    assert [record["name"] for record in answer["chats"]] == ["Omar Haddad", "Alice Example"]
     assert gateway.pressed == []
 
 
@@ -117,3 +143,57 @@ def test_office_errors_become_tool_errors() -> None:
 
     with pytest.raises(ToolError, match="2 to 200 characters"):
         tools(gateway)[0].teams_search("a")
+
+
+def test_a_view_that_cannot_be_put_back_is_a_note_and_not_an_error() -> None:
+    gateway = FakeTeamsGateway([])
+    desk = UnreadDesk(gateway)
+
+    def press(node: Node) -> None:
+        if node.handle != ALICE:
+            desk.press(node)
+
+    gateway.on_press = press
+
+    record = tools(gateway)[0].teams_read("omar")
+
+    assert record["returned"] == 3
+    assert len(record["notes"]) == 1
+    assert "restore the Teams view failed" in record["notes"][0]
+    assert "did not open the chat 'Alice Example'" in record["notes"][0]
+
+
+def test_reading_a_chat_puts_the_open_chat_back() -> None:
+    gateway = FakeTeamsGateway([])
+    desk = UnreadDesk(gateway)
+
+    record = tools(gateway)[0].teams_read("omar")
+
+    assert record["notes"] == []
+    assert desk.open == ALICE
+
+
+def test_chats_that_need_a_reply_are_paged_with_an_offset() -> None:
+    gateway = FakeTeamsGateway([])
+    UnreadDesk(gateway)
+    reading = tools(gateway)[0]
+
+    everything = reading.teams_needs_reply(days=7)
+    rest = reading.teams_needs_reply(days=7, offset=1)
+
+    assert "next_offset" in reading.teams_chats()
+    assert everything["next_offset"] is None
+    assert rest["chats"] == everything["chats"][1:]
+    assert rest["total"] == everything["total"] > 1
+
+
+def test_a_list_cut_by_its_limit_names_the_next_offset_until_nothing_is_left() -> None:
+    items = [SearchResult(ResultType.SUGGESTION, f"plan {number}") for number in range(5)]
+    found = Noted(items, ())
+
+    first = paged("items", found, "text", 0, 2)
+    last = paged("items", found, "text", 4, 2)
+
+    assert [item["text"] for item in first["items"]] == ["plan 0", "plan 1"]
+    assert (first["total"], first["next_offset"]) == (5, 2)
+    assert ([item["text"] for item in last["items"]], last["next_offset"]) == (["plan 4"], None)

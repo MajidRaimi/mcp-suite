@@ -197,7 +197,8 @@ def settings_table() -> list[Expectation]:
             "send_only_to: Allowlist | None, self_chat_thread: str, restore_frontmost: bool, "
             "action_timeout: float, idle_seconds: float, lock_file: Path, lock_timeout: float, "
             "stale_after: float, download_dir: Path | None, teams_max_members: int, "
-            "owner_email: str | None) -> None",
+            "owner_email: str | None, default_sensitivity: tuple[str, ...] = (), "
+            "upload_dir: Path | None = None) -> None",
         ),
     ]
 
@@ -210,7 +211,8 @@ def registry_table() -> list[Expectation]:
             "3.4",
             f"{module}:Effect",
             "READS=reads,MARKS_READ=marks_read,ORGANIZES=organizes,SOFT_DELETES=soft_deletes,"
-            "WRITES_LOCAL=writes_local,SENDS=sends",
+            "WRITES_LOCAL=writes_local,SENDS=sends,CANCELS=cancels,"
+            "CHANGES_SETTINGS=changes_settings",
         ),
         members("3.4", f"{module}:Stability", "STABLE=stable,EXPERIMENTAL=experimental"),
         sig(
@@ -220,6 +222,7 @@ def registry_table() -> list[Expectation]:
             "experimental: frozenset[str], all_experimental: bool) -> None",
         ),
         sig("3.4", f"{module}:ToolPolicy.allows", "(self, spec: ToolSpec) -> bool"),
+        sig("3.4", f"{module}:ToolPolicy.opted_in", "(self, name: str) -> bool"),
         sig(
             "3.4",
             f"{module}:ToolSpec",
@@ -249,7 +252,7 @@ def recipients_table() -> list[Expectation]:
             "3.5",
             f"{module}:Allowlist",
             "(emails: frozenset[str], domains: frozenset[str], teams_threads: frozenset[str], "
-            "teams_self: bool) -> None",
+            "teams_self: bool, outlook_self: bool = False) -> None",
         ),
         sig("3.5", f"{module}:Allowlist.entries", "(self) -> tuple[str, ...]"),
         sig("3.5", f"{module}:is_email", "(text: str) -> bool"),
@@ -258,7 +261,13 @@ def recipients_table() -> list[Expectation]:
         sig(
             "3.5",
             f"{module}:RecipientGuard.__init__",
-            "(self, allowlist: Allowlist | None, self_thread: str) -> None",
+            "(self, allowlist: Allowlist | None, self_thread: str, "
+            "own_address: Callable[[], str | None] | None = None) -> None",
+        ),
+        sig(
+            "3.5",
+            f"{module}:RecipientGuard.bind_own_address",
+            "(self, resolve: Callable[[], str | None]) -> None",
         ),
         prop("3.5", f"{module}:RecipientGuard.active"),
         sig(
@@ -552,12 +561,12 @@ def waiting_table() -> list[Expectation]:
             "3.8",
             f"{runner}:Runner.__init__",
             "(self, lock: UiLock, clock: Callable[[], float], lock_timeout: float, "
-            "stale_after: float) -> None",
+            "stale_after: float, read_lock_timeout: float = 90.0) -> None",
         ),
         sig(
             "3.8",
             f"{runner}:Runner.read",
-            "(self, work: Callable[[Deadline], T], budget: float = 120.0) -> T",
+            "(self, work: Callable[[Deadline], T], budget: float | None = None) -> T",
         ),
         sig(
             "3.8",
@@ -664,16 +673,31 @@ def results_table() -> list[Expectation]:
         members(
             "3.11",
             f"{module}:SendStatus",
-            "SENT=sent,SUBMITTED=submitted,UNCONFIRMED=unconfirmed,DRY_RUN=dry_run",
+            "SENT=sent,SUBMITTED=submitted,UNCONFIRMED=unconfirmed,NOT_SENT=not_sent,"
+            "DRY_RUN=dry_run,SCHEDULED=scheduled",
         ),
         sig(
             "3.11",
             f"{module}:SendResult",
             "(status: SendStatus, channel: Channel, targets: tuple[str, ...], subject: str, "
             "message_ref: str, verified: bool, review: Review, focus: FocusOutcome, "
-            "notes: tuple[str, ...] = (), extra: Mapping[str, Any] = <factory>) -> None",
+            "notes: tuple[str, ...] = (), extra: Mapping[str, Any] = <factory>, "
+            "scheduled_for: str = '') -> None",
         ),
         sig("3.11", f"{module}:SendResult.to_record", "(self) -> dict[str, Any]"),
+        members(
+            "3.11",
+            f"{module}:ChangeStatus",
+            "CHANGED=changed,UNCHANGED=unchanged,UNCONFIRMED=unconfirmed,DRY_RUN=dry_run",
+        ),
+        sig(
+            "3.11",
+            f"{module}:ChangeResult",
+            "(action: str, target: str, before: Mapping[str, object] | None, "
+            "after: Mapping[str, object] | None, status: ChangeStatus, notes: tuple[str, ...], "
+            "focus: FocusOutcome) -> None",
+        ),
+        sig("3.11", f"{module}:ChangeResult.to_record", "(self) -> dict[str, Any]"),
     ]
 
 
@@ -727,7 +751,12 @@ def outlook_table() -> list[Expectation]:
             f"{window}:OutlookMode",
             "MAIL=mail,SEARCH=search,CALENDAR=calendar,OTHER=other",
         ),
-        members("3.15", f"{window}:OutlookModule", "MAIL=Mail,CALENDAR=Calendar"),
+        members(
+            "3.15",
+            f"{window}:OutlookModule",
+            "MAIL=Mail,CALENDAR=Calendar,PEOPLE=People,FAVORITES=Favorites,TO_DO=To Do,"
+            "ORG_EXPLORER=Org Explorer,ONEDRIVE=OneDrive",
+        ),
         members("3.15", f"{window}:FocusedTab", "FOCUSED=focused,OTHER=other"),
         sig("3.15", f"{window}:classify_window", "(probe: WindowProbe) -> OutlookWindow"),
         sig("3.15", f"{window}:detect_mode", "(probe: WindowProbe) -> OutlookMode"),
@@ -783,7 +812,8 @@ def outlook_table() -> list[Expectation]:
             "3.15",
             f"{rows}:RowFinder.__init__",
             "(self, gateway: OutlookGateway, waiter: Waiter, today: Callable[[], date], "
-            "registry: RefRegistry, front: FrontHook | None = None) -> None",
+            "registry: RefRegistry, front: FrontHook | None = None, "
+            "notices: Notices | None = None) -> None",
         ),
         sig(
             "3.15",
@@ -805,6 +835,17 @@ def outlook_table() -> list[Expectation]:
             "3.15",
             f"{OUTLOOK}.driver:build_outlook_driver",
             "(runtime: Runtime, registry: RefRegistry) -> OutlookDriver",
+        ),
+        sig(
+            "3.15",
+            f"{OUTLOOK}.drafts.factory:build_drafts",
+            "(compose: ComposeService, outlook: OutlookGateway) -> Drafts",
+        ),
+        sig(
+            "3.15",
+            f"{OUTLOOK}.settings.factory:build_outlook_settings",
+            "(runtime: Runtime, outlook: OutlookDriver, guard: TextGuard, "
+            "own_address: Callable[[], str | None]) -> OutlookSettings",
         ),
     ]
 
@@ -857,7 +898,34 @@ def teams_table() -> list[Expectation]:
             "(id: str, author: str, mine: bool, sent_at: str, text: str, "
             "quote: Quote | None = None, edited: bool = False) -> None",
         ),
-        sig("3.16", f"{TEAMS}.driver:build_teams_driver", "(runtime: Runtime) -> TeamsDriver"),
+        sig(
+            "3.16",
+            f"{TEAMS}.driver:build_teams_driver",
+            "(runtime: Runtime, refuse_unfinished: Callable[[Node], None] | None = None)"
+            " -> TeamsDriver",
+        ),
+    ]
+
+
+def people_and_calendar_table() -> list[Expectation]:
+    people = "office_mcp.features.people"
+    calendar = "office_mcp.features.calendar"
+    return [
+        sig(
+            "3.17",
+            f"{people}.factory:build_people",
+            "(runtime: Runtime, outlook: OutlookDriver) -> PeopleService",
+        ),
+        sig("3.17", f"{people}.health:people_record", "(outlook: OutlookDriver) -> dict[str, Any]"),
+        sig(
+            "3.17",
+            f"{calendar}.compose.factory:build_calendar_compose",
+            "(runtime: Runtime, teams: TeamsDriver, guard: TextGuard, "
+            "typist: Typist | None = None) -> CalendarCompose",
+        ),
+        sig("3.17", f"{calendar}.forms:refuse_typed_work", "(root: Node) -> None"),
+        sig("3.17", f"{calendar}.health:calendar_record", "(teams: TeamsHealth) -> dict[str, Any]"),
+        sig("3.17", f"{TEAMS}.health:read_teams_health", "(app: AxApp) -> TeamsHealth"),
     ]
 
 
@@ -877,6 +945,7 @@ def table() -> list[Expectation]:
         *scope_owner_runtime_table(),
         *outlook_table(),
         *teams_table(),
+        *people_and_calendar_table(),
     ]
 
 

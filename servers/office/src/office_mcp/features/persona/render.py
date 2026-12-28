@@ -24,7 +24,7 @@ NO_PERSONA = "No persona is configured, so only the general rules apply."
 NO_RULES = "no hard rules are configured"
 CHECK_FIRST = "Call office_check_text first when unsure."
 LANGUAGE_NAMES = {Language.EN: "English", Language.AR: "Arabic"}
-CHANNEL_NAMES = {Channel.EMAIL: "Email", Channel.TEAMS: "Teams", Channel.RSVP: "RSVP comments"}
+CHANNEL_NAMES = {Channel.EMAIL: "Email", Channel.TEAMS: "Teams", Channel.RSVP: "Calendar texts"}
 SET_WORDS = {
     CharacterSet.DASHES: (
         "no em dash, en dash, minus sign or any other dash character (use a comma, period "
@@ -48,9 +48,9 @@ def instructions_block(
         for channel in (Channel.EMAIL, Channel.TEAMS)
     )
     lead = (
-        f"Everything you write through this server is sent as {owner.label} at once, with no "
-        f"draft step. Write in {owner.possessive} voice as described below. These hard rules "
-        "are checked before anything is sent, and a send that breaks one is rejected with the "
+        f"Everything you write through this server goes out as {owner.label}. Write in "
+        f"{owner.possessive} voice as described below. These hard rules are checked before "
+        "anything is sent or saved as a draft, and a text that breaks one is rejected with the "
         f"list of problems: {rules_text} Call office_persona for the current persona and "
         "office_check_text to test a draft before sending."
     )

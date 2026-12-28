@@ -18,6 +18,7 @@ KINDS = (("Group chat ", "group"), ("Meeting chat ", "meeting"), ("Chat ", "chat
 LAST_MESSAGE = " Last message"
 MUTED = re.compile(r"\bMuted\b")
 FROM_ME = "You:"
+DRAFT_ROW_ID = "newchat"
 
 
 def parse_chats(root: Node, today: date) -> list[ChatRow]:
@@ -32,7 +33,7 @@ def parse_chats(root: Node, today: date) -> list[ChatRow]:
             section = node.label()
             continue
         thread_id = title_node.dom_id.removeprefix(TITLE_PREFIX)
-        if thread_id in seen:
+        if thread_id in seen or thread_id == DRAFT_ROW_ID:
             continue
         seen.add(thread_id)
         rows.append(

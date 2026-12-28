@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from dataclasses import replace
 from datetime import date, timedelta
 
@@ -16,13 +17,15 @@ FAVORITES = "favorites"
 PATH_SEPARATOR = "/"
 FOLDER_TOKEN = re.compile(r"^\s*Folder:\s*(?P<folder>[^,]+),")
 PINNED_GROUP = "pinned"
+TOP_RESULTS = "top results"
 EXPANDED = "expanded"
+SNOOZED = "snoozed"
 ATTACHMENT_FLAGS = frozenset({"has attachments", "has attachment"})
 GROUP = re.compile(r"^(?P<group>[^,]+), (?:Expanded|Collapsed)$")
 LOAD_MORE = "Load more conversations"
 TIME_TOKEN = re.compile(
     r"(?:,\s{2,}|\s{3,})"
-    r"(?:(?P<status>Replied|Forwarded)\s+)?"
+    r"(?:(?P<status>Replied|Forwarded)\s+|(?P<snoozed>Snoozed),\s*)?"
     r"(?P<time>\d{1,2}:\d{2}(?: [AP]M)?|Yesterday|"
     r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*|\d{1,2}/\d{1,2}/\d{4}),"
 )
@@ -33,6 +36,8 @@ STATUS_TOKENS = {
     "flagged": "flagged",
     "completed": "completed",
     "marked as completed": "completed",
+    "categorized": "categorized",
+    "pinned": "pinned",
 }
 STATUS_TOKEN = re.compile(
     r"^\s*(?P<status>" + "|".join(re.escape(token) for token in STATUS_TOKENS) + r")(?:,|\s{2,}|$)",
@@ -109,16 +114,18 @@ def folder_matches(folder: Folder, wanted: str) -> bool:
     return normalize(folder.name) == target or normalize(folder.path) == target
 
 
-def pick_folder_row(nodes: list[Node], wanted: str) -> Node | None:
-    pairs = folder_pairs(nodes)
+def pick_folder_pair(pairs: list[tuple[Node, Folder]], wanted: str) -> tuple[Node, Folder] | None:
     target = normalize(wanted)
     exact = [pair for pair in pairs if folder_matches(pair[1], wanted)]
     prefixed = [pair for pair in pairs if normalize(pair[1].name).startswith(target)]
-    for candidates in (exact, prefixed):
-        preferred = [pair for pair in candidates if not pair[1].favorite] or candidates
-        if preferred:
-            return preferred[0][0]
-    return None
+    if exact:
+        return without_favorites(exact)[0]
+    guesses = without_favorites(prefixed)
+    return guesses[0] if len(guesses) == 1 else None
+
+
+def without_favorites(pairs: list[tuple[Node, Folder]]) -> list[tuple[Node, Folder]]:
+    return [pair for pair in pairs if not pair[1].favorite] or pairs
 
 
 def row_flags(flags: tuple[str, ...]) -> dict[str, bool]:
@@ -134,6 +141,7 @@ def row_flags(flags: tuple[str, ...]) -> dict[str, bool]:
 
 def parse_rows(rows: list[Node], today: date) -> list[Row]:
     parsed: list[Row] = []
+    members: list[Row] = []
     group = ""
     children_left = 0
     for index, node in enumerate(rows):
@@ -149,21 +157,70 @@ def parse_rows(rows: list[Node], today: date) -> list[Row]:
             continue
         if children_left > 0 and parsed:
             children_left -= 1
-            parent = parsed[-1]
-            parsed[-1] = Row(summary=with_child(parent.summary, summary), node=parent.node)
+            members.append(Row(summary=summary, node=node))
             continue
-        if "expanded" in summary.flags:
+        fold_members(parsed, members)
+        if EXPANDED in summary.flags:
             children_left = summary.message_count
         parsed.append(Row(summary=summary, node=node))
-    return parsed
+    fold_members(parsed, members)
+    return told_apart(parsed)
 
 
-def with_child(parent: Summary, child: Summary) -> Summary:
-    thread = (*parent.thread, thread_line(child))
-    if parent.preview or not child.preview:
-        return replace(parent, thread=thread)
-    key = fingerprint(parent.title, parent.time_label, child.preview)
-    return replace(parent, thread=thread, preview=child.preview, key=key)
+def fold_members(parsed: list[Row], members: list[Row]) -> None:
+    if parsed and members:
+        parsed[-1] = with_members(parsed[-1], tuple(members))
+    members.clear()
+
+
+def told_apart(rows: list[Row]) -> list[Row]:
+    totals = Counter(row.summary.key for row in rows if not in_top_results(row))
+    seen: Counter[str] = Counter()
+    apart: list[Row] = []
+    for row in rows:
+        key = row.summary.key
+        if totals[key] < 2 or in_top_results(row):
+            apart.append(row)
+            continue
+        seen[key] += 1
+        twin = replace(row.summary, key=digest(f"{key}\n{seen[key]} of {totals[key]}"))
+        apart.append(replace(row, summary=twin))
+    return apart
+
+
+def in_top_results(row: Row) -> bool:
+    return normalize(row.summary.group) == TOP_RESULTS
+
+
+def has_twins(summary: Summary) -> bool:
+    return summary.key != shared_key(summary)
+
+
+def shared_key(summary: Summary) -> str:
+    return fingerprint(summary.title, summary.time_label, summary.preview)
+
+
+def with_members(header: Row, members: tuple[Row, ...]) -> Row:
+    summary = replace(header.summary, thread=tuple(thread_line(row.summary) for row in members))
+    shown = listed_member(replace(header, members=members)) or members[0]
+    preview = shown.summary.preview
+    if not summary.preview and preview:
+        key = fingerprint(summary.title, summary.time_label, preview)
+        summary = replace(summary, preview=preview, key=key)
+    return Row(summary=summary, node=header.node, members=members)
+
+
+def listed_member(row: Row) -> Row | None:
+    header = row.summary
+    return next(
+        (
+            member
+            for member in row.members
+            if (member.summary.time_label == header.time_label or SNOOZED in header.flags)
+            and member.summary.folder in ("", header.folder)
+        ),
+        None,
+    )
 
 
 def thread_line(summary: Summary) -> str:
@@ -188,6 +245,8 @@ def parse_summary(description: str, index: int, group: str, today: date) -> Summ
     flags, unread_count, message_count, title = split_flags(head)
     if match["status"]:
         flags.append(match["status"].casefold())
+    if match["snoozed"]:
+        flags.append(SNOOZED)
     folder = ""
     folder_match = FOLDER_TOKEN.match(rest)
     if folder_match:
@@ -268,8 +327,11 @@ def expanded_header_of(header: Summary, original: Summary) -> bool:
 
 def fingerprint(title: str, time_label: str, preview: str) -> str:
     subject_tail = title.rsplit(", ", 1)[-1]
-    digest = hashlib.sha1(f"{subject_tail}\n{time_label}\n{preview[:120]}".encode()).hexdigest()
-    return digest[:12]
+    return digest(f"{subject_tail}\n{time_label}\n{preview[:120]}")
+
+
+def digest(text: str) -> str:
+    return hashlib.sha1(text.encode()).hexdigest()[:12]
 
 
 def label_date(label: str, group: str, today: date) -> str | None:

@@ -1,32 +1,23 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
 
+from office_mcp.features.outlook.compose.attach_panel import AxAttachments
+from office_mcp.features.outlook.compose.attachments import UploadFolder
 from office_mcp.features.outlook.compose.ax import AxCompose
+from office_mcp.features.outlook.compose.deps import ComposeDeps
 from office_mcp.features.outlook.compose.guard import SendGuard
-from office_mcp.features.outlook.compose.service import ComposeDeps, ComposeService
+from office_mcp.features.outlook.compose.labels import LabelBook
+from office_mcp.features.outlook.compose.options_ax import AxMailOptions
+from office_mcp.features.outlook.compose.schedule_ax import AxSchedule, foundation_date
+from office_mcp.features.outlook.compose.service import ComposeService
 from office_mcp.features.outlook.conversation import ConversationReader
 from office_mcp.features.outlook.driver import OutlookDriver
-from office_mcp.features.outlook.window import OutlookWindow, account_from_title, classify_window
-from office_mcp.shared.ax import AxApp
+from office_mcp.features.outlook.owner_address import owner_address
 from office_mcp.shared.drafts import TextGuard
 from office_mcp.shared.runtime import Runtime
-from office_mcp.shared.windows import WindowLocator
 
-
-def owner_address(
-    configured: str | None, app: AxApp, windows: WindowLocator
-) -> Callable[[], str | None]:
-    def address() -> str | None:
-        if configured:
-            return configured
-        if not app.running():
-            return None
-        main = windows.first(classify_window, OutlookWindow.MAIN)
-        return account_from_title(main.title) if main is not None else None
-
-    return address
+LABELS_FILE = "sensitivity-labels.json"
 
 
 def build_compose(
@@ -44,6 +35,12 @@ def build_compose(
     return ComposeService(
         ComposeDeps(
             gateway=gateway,
+            options=AxMailOptions(outlook.app, outlook.menus, gateway, outlook.waiter),
+            attachments=AxAttachments(outlook.app, outlook.menus, outlook.popups, outlook.waiter),
+            schedule=AxSchedule(
+                outlook.app, outlook.menus, outlook.gateway, outlook.waiter, foundation_date
+            ),
+            uploads=UploadFolder(runtime.settings.upload_dir),
             rows=outlook.rows,
             scope=outlook.scope,
             reader=reader,
@@ -52,6 +49,9 @@ def build_compose(
             sends=SendGuard(time.monotonic),
             waiter=outlook.waiter,
             now=runtime.now,
-            owner_email=owner_address(runtime.settings.owner_email, outlook.app, outlook.windows),
+            owner_email=owner_address(runtime.settings.owner_email, outlook.gateway),
+            notices=outlook.notices,
+            labels=LabelBook(runtime.settings.lock_file.with_name(LABELS_FILE)),
+            default_label=runtime.settings.default_sensitivity,
         )
     )

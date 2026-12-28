@@ -6,7 +6,8 @@ from datetime import date
 from office_mcp.features.teams.chats.models import Chat, ChatRow
 from office_mcp.features.teams.chats.parse import parse_chats
 from office_mcp.features.teams.gateway import TeamsGateway
-from office_mcp.features.teams.rail import TeamsApp
+from office_mcp.features.teams.patience import Patience
+from office_mcp.features.teams.rail import SELECTED_VALUE, TeamsApp
 from office_mcp.shared.errors import AmbiguousTargetError, ElementNotFoundError, TargetNotFoundError
 from office_mcp.shared.node import Node
 from office_mcp.shared.text import normalize
@@ -15,32 +16,34 @@ from office_mcp.shared.waiting import Waiter
 CHAT_APP_PREFIX = "Chat ("
 CHAT_APP_ROLE = "AXCheckBox"
 MAX_CANDIDATES = 8
+NO_LIST = "no chat list found in the Teams window, also after switching to Chat and waiting"
 
 
 class ChatService:
     def __init__(self, gateway: TeamsGateway, today: Callable[[], date], waiter: Waiter) -> None:
         self._gateway = gateway
         self._today = today
-        self._waiter = waiter
+        self._patience = Patience(gateway, waiter)
 
     def rows(self) -> list[ChatRow]:
+        return self.listed(self.shown())
+
+    def shown(self) -> Node:
         root = self._gateway.snapshot()
-        rows = parse_chats(root, self._today())
-        if rows:
-            return rows
-        switch = root.find(is_chat_app_button)
-        if switch is None:
-            raise ElementNotFoundError("no chat list found in the Teams window")
-        self._gateway.press(switch)
-        return self._waiter.until(self._listed) or []
+        if self.listed(root):
+            return root
+        return self._patience.reach(
+            self._show_chat_app,
+            lambda current: current if self.listed(current) else None,
+            lambda: ElementNotFoundError(NO_LIST),
+            root,
+        )
+
+    def listed(self, root: Node) -> list[ChatRow]:
+        return parse_chats(root, self._today())
 
     def filtered(self, unread_only: bool, section: str | None, limit: int) -> list[Chat]:
-        chats = [row.chat for row in self.rows()]
-        if unread_only:
-            chats = [chat for chat in chats if chat.unread]
-        if section:
-            wanted = normalize(section)
-            chats = [chat for chat in chats if wanted in normalize(chat.section)]
+        chats = narrowed([row.chat for row in self.rows()], unread_only, section)
         return chats[:limit] if limit > 0 else chats
 
     def resolve(self, query: str, rows: list[ChatRow]) -> ChatRow:
@@ -49,8 +52,21 @@ class ChatService:
             return exact[0]
         return pick(query, rows)
 
-    def _listed(self) -> list[ChatRow] | None:
-        return parse_chats(self._gateway.snapshot(), self._today()) or None
+    def _show_chat_app(self, root: Node) -> None:
+        switch = root.find(is_chat_app_button)
+        if switch is None:
+            raise ElementNotFoundError("the Teams rail has no Chat button")
+        if switch.value != SELECTED_VALUE:
+            self._gateway.press(switch)
+
+
+def narrowed(chats: list[Chat], unread_only: bool, section: str | None) -> list[Chat]:
+    wanted = normalize(section or "")
+    return [
+        chat
+        for chat in chats
+        if (chat.unread or not unread_only) and (not wanted or wanted in normalize(chat.section))
+    ]
 
 
 def is_chat_app_button(node: Node) -> bool:

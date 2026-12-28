@@ -19,6 +19,11 @@ def rail_button(root: Node, app: TeamsApp) -> Node | None:
     return root.find(lambda node: node.role in RAIL_ROLES and node.dom_id == app.value)
 
 
+def rail_ready(root: Node) -> bool:
+    buttons = (rail_button(root, app) for app in TeamsApp)
+    return any(button is not None and button.value for button in buttons)
+
+
 def selected_app(root: Node) -> TeamsApp | None:
     for app in TeamsApp:
         button = rail_button(root, app)

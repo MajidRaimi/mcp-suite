@@ -4,8 +4,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from office_mcp.features.teams.gateway import TeamsGateway
+from office_mcp.features.teams.scoped import finish_in_scope
 from office_mcp.features.teams.writing.targets import ChatTargets
-from office_mcp.shared.errors import CleanupError, MenuItemDisabledError, OfficeError, error_text
+from office_mcp.shared.errors import MenuItemDisabledError, OfficeError
 from office_mcp.shared.focus import FocusOutcome
 from office_mcp.shared.menus import find_item, refuse_forbidden
 from office_mcp.shared.node import Node
@@ -55,17 +56,8 @@ class WriteContext:
 def run_scoped[T](
     scopes: ScopeFactory, options: ScopeOptions, work: Callable[[UiScope], T]
 ) -> Scoped[T]:
-    done: list[tuple[UiScope, T]] = []
-    try:
-        with scopes(options) as scope:
-            done.append((scope, work(scope)))
-    except CleanupError as error:
-        if not done:
-            raise
-        scope, value = done[0]
-        return Scoped(value=value, focus=scope.focus, notes=(error_text(error),))
-    scope, value = done[0]
-    return Scoped(value=value, focus=scope.focus, notes=())
+    finished = finish_in_scope(scopes, options, work)
+    return Scoped(value=finished.value, focus=finished.scope.focus, notes=finished.warnings)
 
 
 def bounded(seconds: float, deadline: Deadline) -> float:

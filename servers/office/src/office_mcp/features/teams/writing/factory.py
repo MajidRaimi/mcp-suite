@@ -3,9 +3,12 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from office_mcp.features.teams.driver import TeamsDriver
+from office_mcp.features.teams.identity import ThreadIdentity
+from office_mcp.features.teams.writing.address import AddressResolver
 from office_mcp.features.teams.writing.compose import ComposeBox
 from office_mcp.features.teams.writing.context import WriteContext
 from office_mcp.features.teams.writing.deletion import DeletionService
+from office_mcp.features.teams.writing.direct import DirectChats
 from office_mcp.features.teams.writing.guard import TeamsSendGuard
 from office_mcp.features.teams.writing.reactions import ReactionService
 from office_mcp.features.teams.writing.reply import Quoter
@@ -19,7 +22,10 @@ from office_mcp.shared.runtime import Runtime
 
 
 def writing_context(teams: TeamsDriver, recipients: RecipientGuard) -> WriteContext:
-    targets = ChatTargets(teams.chats, teams.opener, teams.gateway, teams.waiter, teams.zone)
+    identity = ThreadIdentity(teams.gateway, teams.waiter, teams.renew)
+    targets = ChatTargets(
+        teams.chats, teams.opener, teams.gateway, teams.waiter, teams.zone, identity
+    )
     return WriteContext(
         targets=targets,
         gateway=teams.gateway,
@@ -35,6 +41,7 @@ def assemble_writing(
     guard: TextGuard,
     clock: Callable[[], float],
     max_members: int,
+    own_address: str,
 ) -> TeamsWritingService:
     sender = TeamsSender(
         context=context,
@@ -43,6 +50,7 @@ def assemble_writing(
         guard=guard,
         duplicates=TeamsSendGuard(clock),
         max_members=max_members,
+        direct=DirectChats(context, AddressResolver(context.gateway, context.waiter), own_address),
     )
     return TeamsWritingService(
         sender=sender,
@@ -61,4 +69,5 @@ def build_teams_writing(
         guard=guard,
         clock=runtime.waiter.clock,
         max_members=runtime.settings.teams_max_members,
+        own_address=runtime.settings.owner_email or "",
     )

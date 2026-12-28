@@ -161,7 +161,7 @@ def test_channels_lists_filters_and_restores_the_rail() -> None:
     gateway = FakeTeamsGateway([])
     desk = ChannelsDesk(gateway)
 
-    channels = reading(gateway).channels(team="atlas", unread_only=True)
+    channels = reading(gateway).channels(team="atlas", unread_only=True).value
 
     assert [channel.channel for channel in channels] == ["Budget"]
     assert gateway.pressed == [rail_handle(TeamsApp.TEAMS), rail_handle(TeamsApp.CHAT)]
@@ -172,7 +172,7 @@ def test_channel_read_opens_the_channel_and_restores_the_rail() -> None:
     gateway = FakeTeamsGateway([])
     desk = ChannelsDesk(gateway)
 
-    posts = reading(gateway).channel_read("project atlas", "budget", 1, replies=True)
+    posts = reading(gateway).channel_read("project atlas", "budget", 1, replies=True).value
 
     record = posts.to_record()
     assert record["team"] == "Project Atlas" and record["channel"] == "Budget"
@@ -189,7 +189,7 @@ def test_channel_read_does_not_press_an_already_open_channel() -> None:
     gateway = FakeTeamsGateway([])
     ChannelsDesk(gateway)
 
-    posts = reading(gateway).channel_read("Project Atlas", "General", 20, replies=False)
+    posts = reading(gateway).channel_read("Project Atlas", "General", 20, replies=False).value
 
     assert posts.posts == ()
     assert "channel:General" not in gateway.pressed

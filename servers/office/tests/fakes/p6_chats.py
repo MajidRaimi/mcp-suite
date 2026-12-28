@@ -7,6 +7,7 @@ from office_mcp.shared.node import Node
 
 OMAR = "19:omar@unq.gbl.spaces"
 ALICE = "19:alice@unq.gbl.spaces"
+ALICE_NOTE_ID = "1789990000000"
 MINE_ID = "1790000000000"
 THEIRS_ID = "1790000001000"
 NEWEST_THEIRS_ID = "1790000002000"
@@ -63,12 +64,17 @@ class UnreadDesk:
             return teams_window(
                 "Chat | Omar Haddad", self.rows(), omar_messages(self.only_mine), thread=OMAR
             )
-        return teams_window("Chat | Alice Example", self.rows(), [], thread=ALICE)
+        note = message_with_content(
+            ALICE_NOTE_ID, "Alice Example", text_content(ALICE_NOTE_ID, "thanks")
+        )
+        return teams_window("Chat | Alice Example", self.rows(), note, thread=ALICE)
 
     def press(self, node: Node) -> None:
         if node.handle == OMAR:
             self.open = OMAR
             self.omar_unread = False
+        elif node.handle == ALICE:
+            self.open = ALICE
         elif node.handle == MARK_UNREAD_ITEM and self.honors_mark:
             self.omar_unread = True
         self.gateway.show(self.render())

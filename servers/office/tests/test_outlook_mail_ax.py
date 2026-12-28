@@ -10,7 +10,6 @@ from office_mcp.features.outlook.people.service import AxSuggestions
 from office_mcp.features.outlook.rows import SearchScope
 from office_mcp.features.outlook.service import MenuUnreadMarker, ToolbarUnreadMarker
 from office_mcp.features.outlook.suggestions import SUGGESTIONS_WINDOW
-from office_mcp.shared.events import Key, Shortcut
 from office_mcp.shared.menus import MenuBar, PopupMenus
 from office_mcp.shared.node import Node
 
@@ -126,34 +125,36 @@ def test_suggestions_type_read_and_clear() -> None:
         element("AXRow", element("AXCell", AXDescription="Best Match text suggestion 2 of 2 x")),
     )
     field = element("AXTextField", table, AXDescription="Search", AXValue="")
-    main = outlook_main_window(element("AXGroup", field))
+    messages = element("AXTable", AXDescription="Message List")
+    main = outlook_main_window(element("AXGroup", field), messages)
     rig = app_rig(main)
     popup = window("", AXSubrole="AXUnknown", AXDescription=SUGGESTIONS_WINDOW)
     windows = rig.root.attributes["AXWindows"]
     assert isinstance(windows, list)
 
-    def show_history(value: object) -> None:
+    def show_suggestions(value: object) -> None:
         field.attributes["AXValue"] = value
-        if value == "":
+        if value and popup not in windows:
             windows.append(popup)
 
-    def close_popup(_pid: int, _shortcut: Shortcut) -> None:
-        windows.remove(popup)
-        table.remove()
+    def close_popup(_value: object) -> None:
+        if popup in windows:
+            windows.remove(popup)
+            table.remove()
 
-    field.on_set["AXValue"] = show_history
+    field.on_set["AXValue"] = show_suggestions
+    messages.on_set["AXFocused"] = close_popup
     events = RecordingEvents()
-    events.on_press = close_popup
     source = AxSuggestions(rig.app, lambda: main, events, rig.app.waiter)
 
     source.type("jane")
     rows = source.rows()
     source.clear()
 
-    assert rig.backend.sets_of("AXFocused") == [True]
+    assert [node for node, name, _ in rig.backend.sets if name == "AXFocused"] == [field, messages]
     assert rig.backend.sets_of("AXValue") == ["jane", ""]
     assert rows == [SUGGESTION, "Best Match text suggestion 2 of 2 x"]
-    assert events.shortcuts() == [Shortcut(Key.ESCAPE)]
+    assert events.shortcuts() == []
     assert popup not in windows
     assert source.rows() == []
 

@@ -15,7 +15,9 @@ STATIC_TEXT = "AXStaticText"
 BUTTON = "AXButton"
 FROM_PREFIX = "From:"
 FIELD_LABEL = re.compile(r"^(To|Cc|Bcc|Required|Optional|Resources):$", re.IGNORECASE)
-MORE = re.compile(r"^\+\s*(\d+)\s+more$")
+HIDDEN_RECIPIENTS = re.compile(r"^\+\s*(\d+)\s+more(?:,\s*Show Details)?$", re.IGNORECASE)
+MEETING_TIME_PREFIX = "When:"
+TIMESTAMP_ROLES = frozenset({"AXStaticText", "AXUnknown"})
 EMAIL = re.compile(r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+")
 NOTE_HINTS = (
     "importance",
@@ -28,6 +30,7 @@ JOIN_TIGHT_BEFORE = (">", ")", ".", ",", ":", ";", "|", "!", "?")
 JOIN_TIGHT_AFTER = ("<", "(", "/", "@")
 DEFAULT_MAX_BODY = 20000
 DEFAULT_MAX_MESSAGES = 20
+LEAD_CHARS = 4000
 ATTACHMENT_LIST = re.compile(r"^\d+ Attachments?$", re.IGNORECASE)
 ATTACHMENT_NAME = "Attachment name"
 ATTACHMENT_MENU = "More Options"
@@ -42,7 +45,11 @@ class AttachmentEntry:
 
 
 def parse_email(
-    pane: Node, max_body: int = DEFAULT_MAX_BODY, max_messages: int = DEFAULT_MAX_MESSAGES
+    pane: Node,
+    max_body: int = DEFAULT_MAX_BODY,
+    max_messages: int = DEFAULT_MAX_MESSAGES,
+    body_offset: int = 0,
+    message: int | None = None,
 ) -> Email | None:
     header = pane.find(lambda node: node.description == HEADER_DETAILS)
     if header is None:
@@ -50,7 +57,7 @@ def parse_email(
     holder = next((child for child in pane.children if child.find(lambda n: n is header)), pane)
     subject, tags = subject_and_tags(holder, header)
     sender, recipients, hidden, sent, notes = parse_header(header)
-    web = pane.find(lambda node: node.role == WEB_AREA)
+    web = pane.find(lambda node: node.role == WEB_AREA and bool(node.children))
     body = body_text(web) if web else ""
     email = Email(
         subject=subject,
@@ -60,17 +67,40 @@ def parse_email(
         hidden_recipients=hidden,
         sent=sent,
         notes=notes,
-        body=body[:max_body],
-        truncated=len(body) > max_body,
+        body=body,
+        truncated=False,
         attachments=tuple(entry.attachment for entry in attachment_entries(pane)),
+        lead=body[:LEAD_CHARS],
+        body_length=len(body),
     )
-    return replace(email, messages=thread_messages(email, body, max_body, max_messages))
+    wanted = max_messages if message is None else message
+    thread = thread_messages(email, body, wanted + 1)
+    if message is None:
+        paged = replace(email, messages=thread[:wanted], more_messages=len(thread) > wanted)
+        return body_page(paged, body, body_offset, max_body)
+    if len(thread) < message:
+        return replace(email, body="", message=message)
+    chosen = replace(
+        email,
+        message=message,
+        messages=(thread[message - 1],),
+        more_messages=len(thread) > message,
+    )
+    return body_page(chosen, chosen.messages[0].body, body_offset, max_body)
 
 
-def thread_messages(
-    email: Email, body: str, max_body: int, max_messages: int
-) -> tuple[ThreadMessage, ...]:
-    if max_messages <= 0:
+def body_page(email: Email, text: str, offset: int, size: int) -> Email:
+    return replace(
+        email,
+        body=text[offset : offset + size],
+        body_offset=offset,
+        text_length=len(text),
+        truncated=len(text) > offset + size,
+    )
+
+
+def thread_messages(email: Email, body: str, limit: int) -> tuple[ThreadMessage, ...]:
+    if limit <= 0:
         return ()
     newest = ThreadMessage(
         sender=person_text(email.sender),
@@ -78,10 +108,9 @@ def thread_messages(
         to=people_text(email.recipients.get("to", [])),
         cc=people_text(email.recipients.get("cc", [])),
         subject=email.subject,
-        body=top_text(body)[:max_body],
+        body=top_text(body),
     )
-    older = split_thread(body, max_messages - 1)
-    return (newest, *(replace(message, body=message.body[:max_body]) for message in older))
+    return (newest, *split_thread(body, limit - 1))
 
 
 def person_text(person: Person | None) -> str:
@@ -168,7 +197,7 @@ def parse_header(
     notes: list[str] = []
     field = "to"
     for node in header.walk():
-        value = clean(node.value)
+        value = clean(node.value or (node.title if node.role == BUTTON else ""))
         if not value or node is header:
             continue
         label = FIELD_LABEL.match(value)
@@ -180,22 +209,28 @@ def parse_header(
             person = parse_person(value)
             if person and person != sender and person not in recipients.get(field, []):
                 recipients.setdefault(field, []).append(person)
-        elif node.role == BUTTON and (more := MORE.match(value)):
+        elif node.role == BUTTON and (more := HIDDEN_RECIPIENTS.match(value)):
             hidden[field] = int(more[1])
         elif node.role == STATIC_TEXT and any(hint in value.casefold() for hint in NOTE_HINTS):
             notes.append(value)
-        elif node.role == STATIC_TEXT and not sent and looks_like_date(value):
+        elif node.role in TIMESTAMP_ROLES and not sent and is_sent_time(node, value):
             sent = value
     return sender, recipients, hidden, sent, tuple(notes)
 
 
 def parse_person(text: str) -> Person | None:
     parts = [clean(part) for part in text.split(",")]
-    email = next((part for part in parts if EMAIL.fullmatch(part)), "")
-    name = next((part for part in parts if part and part != email), "")
+    found = next((index for index, part in enumerate(parts) if EMAIL.fullmatch(part)), None)
+    email = parts[found] if found is not None else ""
+    before = parts[:1] if found is None else parts[:found]
+    name = ", ".join(part for part in before if part)
     if not name and not email:
         return None
     return Person(name=name or email, email=email)
+
+
+def is_sent_time(node: Node, value: str) -> bool:
+    return looks_like_date(value) and not clean(node.title).startswith(MEETING_TIME_PREFIX)
 
 
 def looks_like_date(value: str) -> bool:

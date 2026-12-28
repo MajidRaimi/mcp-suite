@@ -2,11 +2,21 @@ from __future__ import annotations
 
 import pytest
 from fakes.clock import fake_waiter
-from fakes.p3_compose import FakeCompose
+from fakes.p3_compose import FakeCompose, FakeDraft
 
-from office_mcp.features.outlook.compose.gateway import ComposeSurface, RecipientField
+from office_mcp.features.outlook.compose.gateway import (
+    AlertSheet,
+    ComposeSurface,
+    RecipientField,
+)
 from office_mcp.features.outlook.compose.session import AFTER_BODY, FAIL_POINTS, ComposeSession
-from office_mcp.shared.errors import ComposeError, UiTimeoutError, error_text
+from office_mcp.shared.errors import (
+    ComposeError,
+    SendRefusedError,
+    UiTimeoutError,
+    error_text,
+)
+from office_mcp.shared.node import Node
 
 
 def fill(session: ComposeSession) -> None:
@@ -133,3 +143,67 @@ def test_open_failure_with_two_late_composes_discards_neither() -> None:
     assert compose.discards == 0
     assert len(compose.open) == 2
     assert "could not be proven" in error_text(caught.value)
+
+
+def draft_session(compose: FakeCompose, fail_at: str | None = None) -> ComposeSession:
+    return ComposeSession(
+        compose,
+        lambda: compose.show_draft(FakeDraft()),
+        fake_waiter(),
+        fail_at=fail_at,
+        owned=False,
+    )
+
+
+@pytest.mark.parametrize("point", FAIL_POINTS)
+def test_a_draft_that_existed_before_is_never_discarded_on_an_error(point: str) -> None:
+    compose = FakeCompose()
+
+    with (
+        pytest.raises(ComposeError, match=point) as caught,
+        draft_session(compose, fail_at=point) as session,
+    ):
+        session.fill((), "Office check", "More")
+        session.commit()
+
+    assert compose.discards == 0
+    assert "should still be in Drafts" in error_text(caught.value)
+
+
+def test_a_refused_send_of_an_old_draft_only_closes_the_alert() -> None:
+    alert = AlertSheet("No label", ("Cancel",), Node(role="AXSheet", handle="alert"))
+    compose = FakeCompose(alert_after_send=alert)
+
+    with pytest.raises(SendRefusedError) as caught, draft_session(compose) as session:
+        session.commit()
+        session.observe()
+
+    assert "alert:Cancel" in compose.calls
+    assert compose.discards == 0
+    assert "should still be in Drafts" in error_text(caught.value)
+
+
+def test_a_late_window_is_not_discarded_while_a_draft_is_opened() -> None:
+    compose = FakeCompose(open_error=UiTimeoutError("no window in time"), stray_on_error=True)
+
+    with (
+        pytest.raises(UiTimeoutError),
+        ComposeSession(compose, compose.open_new, fake_waiter(), owned=False),
+    ):
+        pytest.fail("the draft did not open")
+
+    assert compose.discards == 0
+
+
+def test_a_saved_mail_is_not_discarded_by_a_later_error() -> None:
+    compose = FakeCompose()
+
+    with (
+        pytest.raises(ComposeError, match="after saving"),
+        ComposeSession(compose, compose.open_new, fake_waiter()) as session,
+    ):
+        session.save()
+        raise ComposeError("after saving")
+
+    assert compose.saves == 1
+    assert compose.discards == 0

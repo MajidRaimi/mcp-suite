@@ -18,13 +18,15 @@ EDITED_PREFIX = "edited-"
 EDITED_LABEL = "edited"
 MY_BODY_CLASS = "fui-ChatMyMessage__body"
 HEADING_ROLE = "AXHeading"
+LINK_ROLE = "AXLink"
+LINK_MARK = "Link "
 MESSAGE_HEADING_LEVEL = "4"
 BY = " by "
 WINDOW_SEPARATOR = " | "
 QUOTE_PREFIX = "Begin quote, "
 QUOTE = re.compile(
     r"^Begin quote, (?P<author>.+?), (?P<date>\d{1,2}/\d{1,2}/\d{2,4}),? "
-    r"(?P<time>\d{1,2}:\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?),?\s*(?P<text>.*)$",
+    r"(?P<time>\d{1,2}:\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?),?\s*(?P<text>.*?)(?:,?\s*End quote)?$",
     re.DOTALL,
 )
 QUOTE_FALLBACK_FIELDS = 3
@@ -42,6 +44,13 @@ def open_chat_name(root: Node) -> str:
 def first_content(root: Node) -> Node | None:
     pane = message_pane(root)
     return pane.find(lambda node: node.dom_id.startswith(CONTENT_PREFIX)) if pane else None
+
+
+def shown_message_ids(root: Node) -> list[str]:
+    pane = message_pane(root)
+    if pane is None:
+        return []
+    return [node.dom_id.removeprefix(BODY_PREFIX) for node in outside_bodies(pane) if is_body(node)]
 
 
 def message_body(root: Node, message_id: str) -> Node | None:
@@ -177,14 +186,22 @@ def message_text(
     body: Node, content: Node | None, author: str, stamp: str, quote: Node | None = None
 ) -> str:
     if content is not None:
-        return reply_text(content, quote) if quote is not None else content.label()
+        shown = reply_text(content, quote) if quote is not None else content.label()
+        return without_link_marks(content, shown)
     text = body.label()
     suffixes = (f"{author} {stamp}.", f"{author} {stamp}") if stamp else (author,)
     for suffix in suffixes:
         text = text.removesuffix(suffix).rstrip()
-    if quote is None:
-        return text
-    return without_quote(text, body, quote)
+    shown = text if quote is None else without_quote(text, body, quote)
+    return without_link_marks(body, shown)
+
+
+def without_link_marks(scope: Node, text: str) -> str:
+    for link in (node for node in scope.walk() if node.role == LINK_ROLE):
+        marked, plain = own_title(link), link.text()
+        if plain and marked == LINK_MARK + plain:
+            text = text.replace(marked, plain, 1)
+    return text
 
 
 def own_title(node: Node) -> str:

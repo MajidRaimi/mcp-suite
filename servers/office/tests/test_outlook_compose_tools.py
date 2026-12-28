@@ -20,6 +20,14 @@ from office_mcp.shared.registry import (
 )
 from office_mcp.shared.runner import SEND_BUDGET, Lazy, Runner
 
+OPTION_NAMES = (
+    "attachments",
+    "importance",
+    "receipts",
+    "protection",
+    "send_at",
+    "signature",
+)
 RULES = "Persona rules for this text: no dashes."
 
 
@@ -73,6 +81,7 @@ def test_parameters_match_the_catalogue() -> None:
         "allow_duplicate",
         "dry_run",
         "sensitivity",
+        *OPTION_NAMES,
     ]
     assert list(reply) == [
         "ref",
@@ -85,6 +94,7 @@ def test_parameters_match_the_catalogue() -> None:
         "allow_duplicate",
         "dry_run",
         "sensitivity",
+        *OPTION_NAMES,
     ]
     assert list(forward) == [
         "ref",
@@ -96,6 +106,8 @@ def test_parameters_match_the_catalogue() -> None:
         "allow_duplicate",
         "dry_run",
         "sensitivity",
+        *OPTION_NAMES,
+        "as_attachment",
     ]
     assert send["dry_run"].default is False
     assert send["sensitivity"].default is None

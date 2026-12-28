@@ -1,6 +1,6 @@
 [project]
 name = "office-mcp"
-version = "0.1.3"
+version = "0.2.0"
 description = "MCP server that works with the signed-in Outlook and Teams apps on a Mac through the accessibility API"
 readme = "README.md"
 license = "MIT"

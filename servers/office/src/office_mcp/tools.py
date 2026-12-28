@@ -4,10 +4,14 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from office_mcp import descriptions as text
+from office_mcp.features.calendar.health import calendar_record
 from office_mcp.features.outlook.driver import OutlookDriver
+from office_mcp.features.outlook.health import unknown_health_record
+from office_mcp.features.people.health import people_record
 from office_mcp.features.teams.driver import TeamsDriver
-from office_mcp.shared.ax import ENHANCED_INTERFACE, AxApp, as_bool
-from office_mcp.shared.errors import OfficeError
+from office_mcp.features.teams.health import TeamsHealth, read_teams_health
+from office_mcp.shared.ax import ENHANCED_INTERFACE, PERMISSION_HINT, AxApp, as_bool
+from office_mcp.shared.errors import OfficeError, error_text
 from office_mcp.shared.focus import Workspace
 from office_mcp.shared.registry import Effect, ToolGroup, ToolPolicy, ToolSpec
 from office_mcp.shared.settings import Settings
@@ -17,6 +21,7 @@ if TYPE_CHECKING:
 
 Record = dict[str, Any]
 ALL_EXPERIMENTAL = "all"
+OUTLOOK_NOT_RUNNING = "Microsoft Outlook is not running on this Mac. Open it and sign in."
 
 
 def guarded[T](read: Callable[[], T]) -> T | None:
@@ -67,8 +72,10 @@ def enhanced_mode(app: AxApp) -> bool | None:
 def outlook_record(outlook: OutlookDriver, health: Callable[[], Record]) -> Record:
     running = outlook.app.running()
     record: Record = {"outlook_running": running}
-    if not (running and outlook.app.trusted()):
-        return record
+    if not outlook.app.trusted():
+        return {**record, **unknown_health_record(PERMISSION_HINT)}
+    if not running:
+        return {**record, **unknown_health_record(OUTLOOK_NOT_RUNNING)}
     return {
         **record,
         **health(),
@@ -77,13 +84,30 @@ def outlook_record(outlook: OutlookDriver, health: Callable[[], Record]) -> Reco
     }
 
 
+def teams_health(app: AxApp) -> TeamsHealth:
+    try:
+        return read_teams_health(app)
+    except OfficeError as error:
+        return TeamsHealth(None, problems=(error_text(error),))
+
+
+def teams_record(app: AxApp) -> Record:
+    health = teams_health(app)
+    return {
+        "teams_running": app.running(),
+        **health.to_record(),
+        "teams_enhanced_mode": enhanced_mode(app),
+        **calendar_record(health),
+    }
+
+
 def apps_record(outlook: OutlookDriver, teams: TeamsDriver, health: Callable[[], Record]) -> Record:
     workspace = outlook.workspace
     return {
         "accessibility": outlook.app.trusted(),
         **outlook_record(outlook, health),
-        "teams_running": teams.app.running(),
-        "teams_enhanced_mode": enhanced_mode(teams.app),
+        **people_record(outlook),
+        **teams_record(teams.app),
         "frontmost_app": guarded(lambda: frontmost_app(workspace)),
         "session": session_state(workspace),
     }
@@ -96,6 +120,7 @@ def office_status(container: Container) -> Record:
             container.teams.get(),
             lambda: container.mail.get().health_record(),
         ),
+        "outlook_undo_delay_seconds": container.outlook_settings.get().reader.undo_delay,
         **settings_record(container.settings),
         "persona": container.persona.status().to_record(),
     }

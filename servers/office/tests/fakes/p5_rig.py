@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC
+from functools import partial
 
 from fakes.clock import FakeClock
-from fakes.drivers import FAKE_TODAY, NO_IDLE_WAIT
+from fakes.drivers import FAKE_TODAY, NO_IDLE_WAIT, renew_on_reset
 from fakes.events import RecordingEvents
 from fakes.guard import RecordingGuard
 from fakes.p5_world import OWNER, FakeChat, TeamsWorld, WorldOptions, other, own
@@ -13,6 +14,7 @@ from fakes.workspace import FakeWorkspace
 from office_mcp.features.teams.chats.opener import ChatOpener
 from office_mcp.features.teams.chats.service import ChatService
 from office_mcp.features.teams.driver import TeamsDriver
+from office_mcp.features.teams.ready import renew_tree
 from office_mcp.features.teams.writing.compose import ComposeBox
 from office_mcp.features.teams.writing.factory import assemble_writing, writing_context
 from office_mcp.features.teams.writing.service import TeamsWritingService
@@ -22,6 +24,7 @@ from office_mcp.shared.runner import Deadline
 from office_mcp.shared.text_input import TextWriter
 
 SELF_THREAD = "48:notes"
+OWN_ADDRESS = "alex@example.com"
 OWNER_APP = 100
 
 
@@ -55,12 +58,13 @@ def writing_rig(
     desk = FakeWorkspace(frontmost=OWNER_APP)
     desk.running.add(rig.app.require_pid())
     waiter = rig.app.waiter
+    renew_on_reset(rig, world.renew)
     chats = ChatService(world, lambda: FAKE_TODAY, waiter)
     driver = TeamsDriver(
         app=rig.app,
         gateway=world,
         chats=chats,
-        opener=ChatOpener(world, chats, waiter),
+        opener=ChatOpener(world, chats, waiter, partial(renew_tree, rig.app, waiter)),
         text=TextWriter(rig.app, events, world.pasteboard, waiter),
         workspace=desk,
         waiter=waiter,
@@ -74,6 +78,7 @@ def writing_rig(
         guard=recording,
         clock=rig.clock,
         max_members=max_members,
+        own_address=OWN_ADDRESS,
     )
     return WritingRig(service, world, recording, events, desk, rig)
 

@@ -30,11 +30,21 @@ def test_explicit_self_thread_overrides_the_setting() -> None:
     assert targets.self_thread == "19:abc@unq.gbl.spaces"
 
 
+def test_the_self_entries_are_accepted_for_the_configured_self_chat() -> None:
+    status = {**STATUS, "send_only_to": ["outlook:self", "teams:self"]}
+
+    assert self_targets(status, {}).self_thread == "48:notes"
+    with pytest.raises(LiveRefusal):
+        self_targets(status, {"OFFICE_MCP_LIVE_SELF_THREAD": "19:abc@unq.gbl.spaces"})
+
+
 @pytest.mark.parametrize(
     "change",
     [
         {"send_only_to": None},
         {"send_only_to": ["alex@example.com"]},
+        {"send_only_to": ["alex@example.com", "outlook:self"]},
+        {"send_only_to": ["outlook:self", "teams:self", "@example.com"]},
         {"send_only_to": ["@example.com", "teams:48:notes"]},
         {"send_only_to": ["alex@example.com", "teams:48:notes", "jane@example.com"]},
         {"outlook_account": None},

@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Protocol
 
 from office_mcp.features.outlook.gateway import OutlookGateway
+from office_mcp.features.outlook.mail.filters import WORDS_ONLY, SearchFilters, left_out
 from office_mcp.features.outlook.models import Summary
 from office_mcp.features.outlook.rows import FolderLocator, RowFinder, SearchLocator, SearchScope
-from office_mcp.features.outlook.service import OutlookService
+from office_mcp.features.outlook.service import ListRequest, OutlookService
 from office_mcp.features.outlook.window import OutlookMode, OutlookModule
 from office_mcp.shared.ax import AxApp
 from office_mcp.shared.errors import ElementNotFoundError, UiTimeoutError
@@ -48,14 +49,9 @@ class SearchResult:
     query: str
     area: SearchArea
     results: tuple[Summary, ...]
-
-    def to_record(self) -> dict[str, Any]:
-        return {
-            "query": self.query,
-            "scope": self.area.value,
-            "count": len(self.results),
-            "results": [summary.to_record() for summary in self.results],
-        }
+    offset: int = 0
+    more: bool = False
+    applied: Mapping[str, str] = field(default_factory=dict)
 
 
 class SearchScopeControl(Protocol):
@@ -151,20 +147,30 @@ class SearchService:
         limit: int,
         load_more: int,
         deadline: Deadline | None = None,
+        offset: int = 0,
+        filters: SearchFilters | None = None,
     ) -> SearchResult:
+        chosen = filters or SearchFilters()
+        typed = chosen.typed(query)
         scope = AREA_SCOPES[area]
+        keep = chosen.fits if chosen.checks_rows else None
+        request = ListRequest(limit=limit, offset=offset, load_more=load_more, keep=keep)
         with self._core.scope() as ui:
             self._show_mail(folder if area in FOLDER_AREAS else None)
             ui.cleanup.push(LEAVE_SEARCH, self._gateway.cancel_search)
             self._keep_scope(ui, scope)
-            locator = SearchLocator(query, scope)
-            summaries = self._core.list_rows(locator, None, load_more, deadline)
-        return SearchResult(query, area, tuple(summaries[: max(limit, 0)]))
+            locator = SearchLocator(typed, scope)
+            found = self._core.list_rows(locator, request, deadline)
+        kept = tuple(summary for summary in found.summaries if chosen.fits(summary))
+        self._core.notice(filter_notes(chosen, kept, len(found.summaries) - len(kept)))
+        more = found.more or len(kept) > offset + limit
+        page = kept[offset : offset + limit]
+        return SearchResult(query, area, page, offset, more, chosen.applied())
 
     def _show_mail(self, folder: str | None) -> None:
         if folder:
-            self._rows.rows(FolderLocator(folder))
-        elif self._gateway.mode() is OutlookMode.CALENDAR:
+            self._rows.shown_tab(FolderLocator(folder))
+        elif self._gateway.mode() not in (OutlookMode.MAIL, OutlookMode.SEARCH):
             self._gateway.show_module(OutlookModule.MAIL)
 
     def _keep_scope(self, ui: UiScope, wanted: SearchScope) -> None:
@@ -176,3 +182,10 @@ class SearchService:
     def _restore(self, previous: SearchScope) -> None:
         if self._control.current() is not previous:
             self._control.choose(previous)
+
+
+def filter_notes(
+    filters: SearchFilters, kept: tuple[Summary, ...], dropped: int
+) -> tuple[str, ...]:
+    ignored = (WORDS_ONLY,) if filters.subject_missed(kept) else ()
+    return (*ignored, *((left_out(dropped),) if dropped else ()))

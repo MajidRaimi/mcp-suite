@@ -154,6 +154,28 @@ def test_subject_keys_ignore_reply_prefixes() -> None:
     assert split_title("Untitled") == ("", "Untitled")
 
 
+@pytest.mark.parametrize(
+    ("sent_title", "reply_title", "answered"),
+    [
+        ("Alice Example, Atlas plan", "Alice Example, Jane Doe, Atlas plan", True),
+        ("Alice Example, Atlas plan", "Bob Sample, Alice Example, RE: Atlas plan", True),
+        ("Alice Example, Bob Sample, Atlas plan", "Alice Example, Atlas plan", True),
+        ("Alice Example, Budget, Q3", "Jane Doe, Alice Example, Budget, Q3", True),
+        ("Alice Example, Budget, Q3", "Bob Sample, Timeline, Q3", False),
+        ("Alice Example, Atlas plan", "Alice Example, Atlas review", False),
+    ],
+)
+def test_a_reply_is_found_when_the_inbox_lists_more_people(
+    sent_title: str, reply_title: str, answered: bool
+) -> None:
+    sent = summary(f"  {sent_title},     15/10/2026,        Plan")
+    reply = summary(f"  {reply_title},     16/10/2026,        Looks good")
+
+    waiting = follow_ups([sent], [reply], OWNER_EMAIL, TODAY, 2, 14)
+
+    assert (waiting == []) is answered
+
+
 def test_sent_folder_name_prefers_what_outlook_shows() -> None:
     assert sent_folder_name([Folder("Inbox", 0), Folder("Sent", 0)]) == "Sent"
     assert sent_folder_name([Folder("Sent Items", 0)]) == "Sent Items"

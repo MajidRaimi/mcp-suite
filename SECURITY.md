@@ -27,7 +27,7 @@ These servers connect personal accounts and desktop apps to an LLM. They assume 
 **Untrusted content and prompt injection**
 
 - Messages, mail, chat names and contact names are written by third parties and returned to the model as tool output. Treat them as hostile input that can try to steer the model.
-- Any tool that sends or changes data uses a draft step and a separate send step. The rule that the model sends only on your explicit instruction is enforced by tool descriptions, so keep your client's approval prompt on for send tools.
+- Any **whatsapp** tool that sends uses a draft step and a separate send step. The rule that the model sends only on your explicit instruction is enforced by tool descriptions, so keep your client's approval prompt on for send tools.
 
 **whatsapp**
 
@@ -40,6 +40,7 @@ These servers connect personal accounts and desktop apps to an LLM. They assume 
 
 - The macOS Accessibility permission lets the process read and control every app, not only Outlook and Teams. Granting it to an SSH helper grants it to every SSH session.
 - The tools change what is on screen, and `teams_read` marks chats as read in Teams.
+- Only read tools are exposed by default. `OFFICE_MCP_TOOLS` turns on organizing and sending; sends, calendar invitations and cancellations then go out at once; only a mail can be scheduled or saved as a draft instead. Files are attached only from `OFFICE_MCP_UPLOAD_DIR`, which is unset by default. `OFFICE_MCP_SEND_ONLY_TO` limits who they can reach, and `dry_run=true` checks one without sending it.
 - Use a dedicated account or VM where you can.
 
 **Data leaving the machine**

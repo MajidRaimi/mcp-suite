@@ -4,6 +4,7 @@ from collections.abc import Callable, Sequence
 
 from office_mcp.shared.ax import MAX_DEPTH, MAX_NODES, AxApp, as_bool, as_int, as_sequence, as_text
 from office_mcp.shared.node import Node
+from office_mcp.shared.tree import Trail, children_off_trail
 
 SNAPSHOT_ATTRIBUTES = (
     "AXRole",
@@ -35,20 +36,21 @@ class Snapshotter:
         self._prune = prune
         self._budget = budget
 
-    def build(self, element: object, depth: int = 0) -> Node:
+    def build(self, element: object) -> Node:
+        return self._build(Trail(element), 0)
+
+    def _build(self, trail: Trail, depth: int) -> Node:
+        element = trail.element
         self._budget -= 1
         values = self._app.attributes(element, SNAPSHOT_ATTRIBUTES)
         node = node_from_values(values, element, ())
         if depth >= self._max_depth or self._budget <= 0 or (self._prune and self._prune(node)):
             return node
-        children = [
-            child for child in as_sequence(values[-1]) if not self._app.same(child, element)
-        ]
         kids: list[Node] = []
-        for child in children:
+        for child in children_off_trail(self._app, values[-1], trail):
             if self._budget <= 0:
                 break
-            kids.append(self.build(child, depth + 1))
+            kids.append(self._build(Trail(child, trail), depth + 1))
         return node_from_values(values, element, tuple(kids))
 
 

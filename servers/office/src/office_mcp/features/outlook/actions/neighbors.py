@@ -11,6 +11,7 @@ from office_mcp.shared.errors import ActionNotVerifiedError
 MARK_UNREAD = ("Message", "Mark as Unread")
 MARK_READ = ("Message", "Mark as Read")
 FIRST_SELECT_WAIT = 1.5
+SELECT_RETRIES = 2
 
 
 def adjacent_unread(rows: Sequence[Row], key: str) -> tuple[str, ...]:
@@ -34,13 +35,14 @@ class UnreadKeeper:
         self._watch = watch
 
     def neighbors(self, key: str) -> tuple[str, ...]:
-        return adjacent_unread(self._watch.current(), key)
+        return adjacent_unread(self._watch.around(key), key)
 
     def restore_neighbors(self, watched: Sequence[str]) -> tuple[str, ...]:
         if not watched:
             return ()
         notes: list[str] = []
-        for row in turned_read(watched, self._watch.current()):
+        rows = [row for key in watched if (row := self._watch.find(key)) is not None]
+        for row in turned_read(watched, rows):
             restored = self.mark_unread(row)
             self._outlook.deselect(row.node)
             title = row.summary.title[:60]
@@ -54,7 +56,9 @@ class UnreadKeeper:
     def select(self, row: Row) -> None:
         self._clear_others(row)
         self._outlook.select(row.node)
-        if not self._watch.wait_selected(row.summary.key, FIRST_SELECT_WAIT):
+        for _ in range(SELECT_RETRIES):
+            if self._watch.wait_selected(row.summary.key, FIRST_SELECT_WAIT):
+                break
             shown = self._watch.find(row.summary.key)
             self._outlook.select(shown.node if shown is not None else row.node)
         self.require_selected(row)
@@ -66,7 +70,7 @@ class UnreadKeeper:
             )
 
     def _clear_others(self, row: Row) -> None:
-        for other in self._watch.selected_rows():
+        for other in self._watch.selected_rows(row.summary.key):
             if other.summary.key != row.summary.key:
                 self._outlook.deselect(other.node)
 

@@ -7,7 +7,7 @@ Self-hostable [MCP](https://modelcontextprotocol.io) servers that connect your o
 | Server | Platform | What it does | Access | Transports | Default port |
 |---|---|---|---|---|---|
 | [whatsapp](servers/whatsapp) | Any OS with Python 3.13 and Docker | Lists chats waiting on a reply, reads and searches chats, drafts replies and sends them after explicit confirmation, through a self-hosted [WAHA](https://waha.devlike.pro) | Read + confirmed send | stdio, streamable HTTP | 8768 |
-| [office](servers/office) | macOS only | Reads Outlook folders and mail, lists and reads Teams chats, and finds chats awaiting a reply, through the macOS Accessibility API | Read-only data, but it drives the visible UI | stdio, streamable HTTP | 8769 |
+| [office](servers/office) | macOS only | Reads and searches Outlook mail, the people directory and org chart, the Teams calendar, chats and channels, and finds when people are free. Can also organize mail, write drafts, send mail and Teams messages and set up meetings. Works through the macOS Accessibility API | Read-only by default, organize and send are opt-in; it drives the visible UI | stdio, streamable HTTP | 8769 |
 
 The next free port is **8770**. Claim it in this table when you add a server.
 
@@ -165,7 +165,7 @@ Read this before you expose anything. The full policy and how to report a vulner
 - **WhatsApp uses an unofficial client.** WAHA drives WhatsApp Web. That may violate WhatsApp's Terms of Service and can get the number banned. Use it at your own risk, ideally with a number you can afford to lose.
 - **WhatsApp sends only after confirmation.** Sending is two steps: a draft tool, then a send tool the model should call only when you explicitly say so. That rule lives in the tool descriptions, so your client's approval prompt is the real safeguard.
 - **WhatsApp attachments are local files.** Attachments are read from the server host's filesystem, only from inside `WHATSAPP_MCP_ATTACHMENTS_DIR`. File attachments stay disabled until you set it. Point it at a dedicated folder, never at your home directory.
-- **Office controls the UI.** The Accessibility permission lets the server process read and control every app on the Mac, not only Outlook and Teams. The tools switch folders and chats on screen, and `teams_read` marks chats as read. Prefer a dedicated user account or VM.
+- **Office controls the UI.** The Accessibility permission lets the server process read and control every app on the Mac, not only Outlook and Teams. The tools switch folders and chats on screen, and `teams_read` marks chats as read. Its send tools are off by default; once enabled they send at once unless a mail is scheduled or saved as a draft. Prefer a dedicated user account or VM.
 - **Your data goes to your model.** Tool output (names, numbers, addresses, message bodies) is sent to whichever LLM your client uses. Pick a provider or a local model you trust with that data.
 
 ## Repository layout

@@ -109,6 +109,8 @@ def test_unknown_names_lists_disabled_and_experimental_names_missing_from_specs(
         (Effect.SOFT_DELETES, (False, True, True, False)),
         (Effect.WRITES_LOCAL, (False, False, False, False)),
         (Effect.SENDS, (False, False, False, True)),
+        (Effect.CANCELS, (False, True, False, True)),
+        (Effect.CHANGES_SETTINGS, (False, False, True, False)),
     ],
 )
 def test_annotations_table(effect: Effect, hints: tuple[bool, bool, bool, bool]) -> None:

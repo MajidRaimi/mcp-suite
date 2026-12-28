@@ -16,6 +16,7 @@ from office_mcp.shared.focus import FocusOutcome
 from office_mcp.shared.scope import ScopeOptions
 
 ROW = "  Alice Example, Project Atlas budget,     9:15 AM,        Numbers attached"
+OTHER_ROW = "  Bob Sample, Atlas newsletter,     Yesterday,        This week in Atlas"
 OWNER_APP = 100
 
 
@@ -91,6 +92,10 @@ def test_build_outlook_driver_wires_the_ax_gateway() -> None:
 class FrontWatchingGateway(FakeOutlookGateway):
     def __init__(self, desk: FakeWorkspace) -> None:
         super().__init__(rows=outlook_rows(ROW), tab=FocusedTab.FOCUSED)
+        self.tab_rows = {
+            FocusedTab.FOCUSED: outlook_rows(ROW),
+            FocusedTab.OTHER: outlook_rows(OTHER_ROW),
+        }
         self.desk = desk
         self.front_at_switch: list[int | None] = []
 
@@ -116,6 +121,7 @@ def test_a_background_read_brings_outlook_forward_before_switching_tabs() -> Non
 
 def test_rows_outside_a_scope_switch_tabs_without_activating() -> None:
     gateway = FakeOutlookGateway(rows=outlook_rows(ROW), tab=FocusedTab.FOCUSED)
+    gateway.tab_rows[FocusedTab.OTHER] = outlook_rows(OTHER_ROW)
     rig = outlook_rig(gateway, workspace=FakeWorkspace(frontmost=OWNER_APP))
 
     rig.driver.rows.rows(FolderLocator("", FocusedTab.OTHER))

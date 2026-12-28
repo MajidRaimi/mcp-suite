@@ -98,6 +98,18 @@ def test_forbidden_paths_are_refused_before_any_read() -> None:
         ("Mailbox", "Empty Folder"),
         ("Edit", "Toggle Unread"),
         ("Calendar", "Join"),
+        ("Rules", "Permanent delete"),
+        ("Rules", "delete rule"),
+        ("Rules", "Run rule now"),
+        ("Folder", "Sharing Permissions..."),
+        ("Folder", "Sharing Permissions\u2026"),
+        ("PDF", "Send in Mail"),
+        ("Profiles", "Create profile"),
+        ("Profiles", "Manage Profiles"),
+        ("Tools", "Accounts..."),
+        ("Tools", "Accounts\u2026"),
+        ("Help", "Get Diagnostics"),
+        ("Accounts", "Add email account"),
     ],
 )
 def test_is_forbidden_matches_whole_phrases_case_insensitively(path: tuple[str, ...]) -> None:
@@ -108,6 +120,9 @@ def test_is_forbidden_does_not_match_partial_words() -> None:
     assert not is_forbidden(("Message", "Delete"))
     assert not is_forbidden(("Message", "Mark as Unread"))
     assert not is_forbidden(("Message", "Joined"))
+    assert not is_forbidden(("Tools", "Rules..."))
+    assert not is_forbidden(("Profiles", "Accounts"))
+    assert not is_forbidden(("File", "Send"))
 
 
 def test_disabled_leaf_raises_with_frontmost_hint() -> None:

@@ -22,6 +22,7 @@ CONFIRM_ROLE = "AXButton"
 CONFIRM_WAIT = 2.0
 VERIFY_WAIT = 6.0
 LABEL_CHARS = 80
+DRY_RUN_NOTE = "dry run: the message was found and is the owner's own; nothing was deleted"
 
 
 def is_dialog(node: Node) -> bool:
@@ -50,18 +51,25 @@ class DeletionService:
     def __init__(self, context: WriteContext) -> None:
         self._context = context
 
-    def delete(self, chat: str, message_id: str, deadline: Deadline) -> ActionResult:
+    def delete(
+        self, chat: str, message_id: str, deadline: Deadline, dry_run: bool = False
+    ) -> ActionResult:
         wanted = require_message_id(message_id)
-        scoped = self._context.run(lambda scope: self._delete(scope, chat, wanted, deadline))
+        scoped = self._context.run(
+            lambda scope: self._delete(scope, chat, wanted, deadline, dry_run)
+        )
         return ActionResult(
             action=ACTION,
             items=(scoped.value,),
             skipped=(),
             focus=scoped.focus,
             notes=scoped.notes,
+            extra={"status": "dry_run"} if dry_run else {},
         )
 
-    def _delete(self, scope: UiScope, chat: str, message_id: str, deadline: Deadline) -> ItemResult:
+    def _delete(
+        self, scope: UiScope, chat: str, message_id: str, deadline: Deadline, dry_run: bool
+    ) -> ItemResult:
         targets = self._context.targets
         row = targets.resolve(chat)
         self._context.recipients.require_thread(row.chat.thread_id)
@@ -70,6 +78,15 @@ class DeletionService:
             raise ForbiddenActionError(
                 f"the message {message_id} is from {message.author or 'someone else'}; only the "
                 "owner's own messages can be deleted"
+            )
+        if dry_run:
+            return ItemResult(
+                ref=message_id,
+                ok=True,
+                label=short_label(message.text),
+                location=opened.name,
+                verified=False,
+                detail=DRY_RUN_NOTE,
             )
         scope.ensure_front()
         body = require_body(targets.now(opened.thread_id), message_id)

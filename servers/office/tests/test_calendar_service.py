@@ -58,7 +58,7 @@ def test_range_coverage_walks_into_the_next_week_and_back() -> None:
 
     assert subjects(events) == ["Weekend hike", "Quarterly review"]
     assert rig.desk.pressed.count("next") == 1
-    assert "today" in rig.desk.pressed
+    assert rig.desk.pressed[-3:] == ["view:Work week", "prev", "rail:Chat"]
     assert rig.desk.week_first == week_start(SUNDAY)
 
 
@@ -160,7 +160,10 @@ def test_id_collision_raises_ambiguity() -> None:
     with pytest.raises(AmbiguousTargetError) as caught:
         rig.service.event(listed[0].id, deadline())
 
-    assert caught.value.candidates == ("Project Atlas budget", "Project Atlas budget")
+    same = (
+        "Project Atlas budget (2026-11-16T10:00:00+00:00 to 2026-11-16T10:30:00+00:00 by Jane Doe)"
+    )
+    assert caught.value.candidates == (same, same)
     assert rig.desk.peek_for is None
 
 

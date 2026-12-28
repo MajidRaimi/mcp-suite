@@ -11,6 +11,11 @@ from office_mcp.shared.recipients import normalize_email
 from office_mcp.shared.text import normalize
 
 DUPLICATE_WINDOW = 120.0
+ALREADY_SCHEDULED = (
+    "the same mail was given a later send time by this server and may still go out then; look in "
+    "Drafts, cancel it with outlook_undo_send and its key, or pass allow_duplicate=true only if it "
+    "really must go out twice"
+)
 
 
 @dataclass(frozen=True)
@@ -18,6 +23,11 @@ class SentRecord:
     fingerprint: str
     subject: str
     at: float
+    until: float = 0.0
+
+    @property
+    def scheduled(self) -> bool:
+        return self.until > self.at
 
 
 def send_fingerprint(action: str, targets: Sequence[str], subject: str, body: str) -> str:
@@ -36,14 +46,19 @@ class SendGuard:
     def check(self, fingerprint: str) -> None:
         with self._lock:
             self._expire()
-            if any(record.fingerprint == fingerprint for record in self._records):
+            same = [record for record in self._records if record.fingerprint == fingerprint]
+            if any(record.scheduled for record in same):
+                raise DuplicateSendError(ALREADY_SCHEDULED)
+            if same:
                 raise DuplicateSendError(
                     f"the same mail was sent less than {self._window:.0f} s ago; pass "
                     "allow_duplicate=true only if it really must go out twice"
                 )
 
-    def record(self, fingerprint: str, subject: str) -> SentRecord:
-        entry = SentRecord(fingerprint=fingerprint, subject=subject, at=self._clock())
+    def record(self, fingerprint: str, subject: str, waits: float = 0.0) -> SentRecord:
+        now = self._clock()
+        until = now + waits if waits > 0 else 0.0
+        entry = SentRecord(fingerprint=fingerprint, subject=subject, at=now, until=until)
         with self._lock:
             self._expire()
             self._records.append(entry)
@@ -60,6 +75,19 @@ class SendGuard:
         with self._lock:
             self._records = [record for record in self._records if record is not entry]
 
+    def release_scheduled(self, subject: str) -> None:
+        wanted = normalize(subject)
+        with self._lock:
+            self._records = [
+                record
+                for record in self._records
+                if not record.scheduled or normalize(record.subject) != wanted
+            ]
+
     def _expire(self) -> None:
         now = self._clock()
-        self._records = [record for record in self._records if now - record.at < self._window]
+        self._records = [
+            record
+            for record in self._records
+            if now - record.at < self._window or now < record.until
+        ]

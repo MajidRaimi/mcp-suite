@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import inspect
 import io
 import json
+import operator
 import sys
 import types
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, NoReturn, Union, get_args, get_origin, get_type_hints
 
@@ -19,9 +23,11 @@ from office_mcp.shared.registry import ToolSpec
 from office_mcp.shared.settings import Settings
 
 AddParser = Callable[..., argparse.ArgumentParser]
+Convert = Callable[[str], object]
 TOOL = "tool"
 BOOTSTRAP = "persona-bootstrap"
 SCALARS: tuple[type, ...] = (str, int, float)
+SWITCH_WORDS = {"true": True, "false": False}
 ALIASES = {
     "office_status": "status",
     "outlook_folders": "folders",
@@ -32,6 +38,7 @@ ALIASES = {
     "teams_needs_reply": "needs-reply",
 }
 LEGACY_FLAGS = {"outlook_read": (("--mark-read", "keep_unread"),)}
+OPTIONAL_POSITIONALS = {"outlook_search": ("query",), "outlook_save_attachment": ("name",)}
 DISABLED = (
     "{name} is turned off here; enable it with OFFICE_MCP_TOOLS, OFFICE_MCP_EXPERIMENTAL or "
     "OFFICE_MCP_DISABLED_TOOLS (OFFICE_MCP_READ_ONLY=true hides every write tool)"
@@ -46,26 +53,70 @@ def flag(name: str) -> str:
     return "--" + name.replace("_", "-")
 
 
-def without_none(hint: object) -> tuple[object, bool]:
+def json_object(text: str) -> dict[str, bool | str]:
+    value = json.loads(text)
+    if not isinstance(value, dict):
+        raise ValueError("not a JSON object")
+    if not all(isinstance(part, bool | str) for part in value.values()):
+        raise ValueError("not only texts and switches")
+    return value
+
+
+def switch_or_number(text: str) -> bool | int:
+    switch = SWITCH_WORDS.get(text.strip().lower())
+    return int(text) if switch is None else switch
+
+
+SPECIAL: dict[object, Convert] = {
+    dict[str, bool | str]: json_object,
+    bool | int: switch_or_number,
+}
+
+
+@dataclass(frozen=True)
+class Reader:
+    convert: Convert
+    choices: tuple[object, ...] | None = None
+
+
+def without_none(hint: object) -> object:
     if get_origin(hint) not in (Union, types.UnionType):
-        return hint, False
-    members = [member for member in get_args(hint) if member is not type(None)]
-    if len(members) != 1:
-        raise TypeError(f"unsupported union {hint!r}")
-    return members[0], True
+        return hint
+    members = tuple(member for member in get_args(hint) if member is not type(None))
+    return functools.reduce(operator.or_, members)
+
+
+def reader_for(name: str, hint: object) -> Reader:
+    if get_origin(hint) is Literal:
+        return literal_reader(hint)
+    if isinstance(hint, type) and issubclass(hint, Enum):
+        return Reader(hint, tuple(hint))
+    if isinstance(hint, type) and hint in SCALARS:
+        return Reader(hint)
+    if hint in SPECIAL:
+        return Reader(SPECIAL[hint])
+    raise TypeError(f"unsupported parameter {name}: {hint!r}")
+
+
+def literal_reader(hint: object) -> Reader:
+    choices = get_args(hint)
+    kinds = {type(choice) for choice in choices}
+    if len(kinds) != 1 or next(iter(kinds)) not in SCALARS:
+        raise TypeError(f"unsupported literal {hint!r}")
+    return Reader(next(iter(kinds)), choices)
 
 
 def add_list(
     parser: argparse.ArgumentParser, name: str, hint: object, default: object, required: bool
 ) -> None:
     (item,) = get_args(hint) or (str,)
-    if item not in SCALARS:
-        raise TypeError(f"unsupported list item {item!r} for {name}")
+    reader = reader_for(name, item)
     parser.add_argument(
         flag(name),
         dest=name,
         action="append",
-        type=item,
+        type=reader.convert,
+        choices=reader.choices,
         required=required,
         default=None if required else default,
         metavar=name.upper(),
@@ -83,44 +134,27 @@ def add_bool(parser: argparse.ArgumentParser, name: str, default: object, requir
 
 
 def add_scalar(
-    parser: argparse.ArgumentParser,
-    name: str,
-    kind: type,
-    choices: tuple[object, ...] | None,
-    default: object,
-    required: bool,
+    parser: argparse.ArgumentParser, name: str, reader: Reader, default: object, required: bool
 ) -> None:
     if required:
-        parser.add_argument(name, type=kind, choices=choices)
+        parser.add_argument(name, type=reader.convert, choices=reader.choices)
         return
-    parser.add_argument(flag(name), dest=name, type=kind, choices=choices, default=default)
-
-
-def literal_kind(hint: object) -> tuple[type, tuple[object, ...]]:
-    choices = get_args(hint)
-    kinds = {type(choice) for choice in choices}
-    if len(kinds) != 1 or next(iter(kinds)) not in SCALARS:
-        raise TypeError(f"unsupported literal {hint!r}")
-    return next(iter(kinds)), choices
+    parser.add_argument(
+        flag(name), dest=name, type=reader.convert, choices=reader.choices, default=default
+    )
 
 
 def add_parameter(
     parser: argparse.ArgumentParser, name: str, hint: object, default: object
 ) -> None:
     required = default is inspect.Parameter.empty
-    base, _optional = without_none(hint)
-    origin = get_origin(base)
+    base = without_none(hint)
     if base is bool:
         add_bool(parser, name, default, required)
-    elif origin is list:
+    elif get_origin(base) is list:
         add_list(parser, name, base, default, required)
-    elif origin is Literal:
-        kind, choices = literal_kind(base)
-        add_scalar(parser, name, kind, choices, default, required)
-    elif isinstance(base, type) and base in SCALARS:
-        add_scalar(parser, name, base, None, default, required)
     else:
-        raise TypeError(f"unsupported parameter {name}: {hint!r}")
+        add_scalar(parser, name, reader_for(name, base), default, required)
 
 
 def add_legacy_flags(parser: argparse.ArgumentParser, spec: ToolSpec) -> None:
@@ -138,7 +172,11 @@ def add_tool(add_parser: AddParser, spec: ToolSpec) -> None:
         command_name(spec), aliases=[alias] if alias else [], help=summary(spec.description)
     )
     hints = get_type_hints(spec.function)
+    positionals = OPTIONAL_POSITIONALS.get(spec.name, ())
     for name, parameter in inspect.signature(spec.function).parameters.items():
+        if name in positionals:
+            parser.add_argument(name, nargs="?", default=parameter.default)
+            continue
         add_parameter(parser, name, hints[name], parameter.default)
     add_legacy_flags(parser, spec)
     parser.set_defaults(**{TOOL: spec.name})

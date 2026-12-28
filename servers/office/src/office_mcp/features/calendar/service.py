@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, tzinfo
 
 from office_mcp.features.calendar.cards import EventCards, pick_event
@@ -10,33 +10,45 @@ from office_mcp.features.calendar.gateway import (
     CalendarScope,
     CalendarScopeFactory,
 )
-from office_mcp.features.calendar.grid import buttons_for, event_buttons
+from office_mcp.features.calendar.grid import buttons_for, calendar_owner, event_buttons
 from office_mcp.features.calendar.locations import EventLocations, require_event_id
 from office_mcp.features.calendar.models import (
     CalendarEvent,
     EventDetails,
+    EventListing,
+    EventPage,
     EventQuery,
-    RsvpOutcome,
+    Peek,
     RsvpRequest,
     RsvpResult,
 )
 from office_mcp.features.calendar.navigation import CalendarNavigator, CalendarPage
-from office_mcp.features.calendar.peek import parse_peek
+from office_mcp.features.calendar.pages import EventPages
+from office_mcp.features.calendar.peek import is_own_event, parse_peek
 from office_mcp.features.calendar.rsvp import Responder, RsvpPolicy
 from office_mcp.shared.drafts import TextGuard
-from office_mcp.shared.errors import AmbiguousTargetError, TargetError
-from office_mcp.shared.focus import FocusOutcome
+from office_mcp.shared.errors import (
+    AmbiguousTargetError,
+    CleanupError,
+    ElementNotFoundError,
+    TargetError,
+    UiTimeoutError,
+    error_text,
+)
 from office_mcp.shared.node import Node
 from office_mcp.shared.recipients import RecipientGuard
 from office_mcp.shared.runner import Deadline
 from office_mcp.shared.scope import ScopeOptions
+from office_mcp.shared.text import normalize
 from office_mcp.shared.waiting import Waiter
 
 MAX_DAYS = 31
 MAX_LIMIT = 300
 READ_OPTIONS = ScopeOptions(foreground=False)
 RESPOND_OPTIONS = ScopeOptions(foreground=True)
-DRY_RUN_DETAIL = "dry run: the checks passed and nothing was sent"
+PAGE_FAILED = (
+    "the full event page could not be read, so attendees, notes and the join link may be missing"
+)
 
 
 def event_query(
@@ -61,6 +73,13 @@ def parse_start(start: str | None, today: date) -> date:
 def select_events(events: list[CalendarEvent], query: EventQuery) -> list[CalendarEvent]:
     kept = sorted((event for event in events if query.covers(event)), key=sort_key)
     return kept[: query.limit]
+
+
+def is_owned(peek: Peek, page: EventPage | None, event: CalendarEvent, owner: str) -> bool:
+    organizer = (page.organizer if page else "") or peek.organizer or event.organizer
+    if not organizer:
+        return page is not None
+    return bool(owner) and normalize(organizer) == normalize(owner)
 
 
 def sort_key(event: CalendarEvent) -> tuple[str, bool, str, str]:
@@ -93,43 +112,90 @@ class CalendarService:
         limit: int,
         deadline: Deadline,
     ) -> list[CalendarEvent]:
-        query = event_query(start, days, include_canceled, limit, self._deps.today())
-        with self._deps.scope(READ_OPTIONS) as scope:
+        query = self.query(start, days, include_canceled, limit)
+        return select_events(list(self.listing(query, deadline).events), query)
+
+    def query(self, start: str | None, days: int, include_canceled: bool, limit: int) -> EventQuery:
+        return event_query(start, days, include_canceled, limit, self._deps.today())
+
+    def listing(self, query: EventQuery, deadline: Deadline) -> EventListing:
+        def work(scope: CalendarScope) -> EventListing:
             navigator = self._navigator(scope, deadline)
             page = navigator.show_week(navigator.open(), query.first)
-            collected = self._collect(page)
+            found, notes = self._collect(page), [page.note]
             while page.range.last < query.last:
                 page = navigator.next_week(page)
-                collected.extend(self._collect(page))
-        return select_events(collected, query)
+                known = {event.id for event in found}
+                found.extend(event for event in self._collect(page) if event.id not in known)
+                notes.append(page.note)
+            chosen = tuple(sorted(filter(query.covers, found), key=sort_key))
+            return EventListing(query, chosen, tuple(note for note in notes if note))
+
+        listing, warnings = self._reading(work)
+        return replace(listing, warnings=(*listing.warnings, *warnings))
 
     def event(self, event: str, deadline: Deadline) -> EventDetails:
         event_id = require_event_id(event)
         day = self._locations.day_of(event_id)
-        with self._deps.scope(READ_OPTIONS) as scope:
+
+        def work(scope: CalendarScope) -> EventDetails:
             page = self._week_of(scope, deadline, day)
             found, button = pick_event(page.root, self._deps.zone, event_id)
-            peek = parse_peek(self._cards.open(scope.cleanup, button))
-        return EventDetails(found, peek)
+            card = self._cards.open(scope.cleanup, button, found)
+            return self._details(scope, deadline, found, card, calendar_owner(page.root))
+
+        details, warnings = self._reading(work)
+        return replace(details, warnings=(*details.warnings, *warnings))
+
+    def _details(
+        self,
+        scope: CalendarScope,
+        deadline: Deadline,
+        event: CalendarEvent,
+        card: Node,
+        owner: str,
+    ) -> EventDetails:
+        peek = parse_peek(card)
+        pages = EventPages(self._deps.gateway, self._deps.waiter, deadline)
+        page: EventPage | None = None
+        warnings: tuple[str, ...] = ()
+        try:
+            page = pages.read(scope.cleanup, card, event.recurring)
+        except (ElementNotFoundError, UiTimeoutError) as failure:
+            warnings = (f"{PAGE_FAILED}: {error_text(failure)}",)
+        owned = is_own_event(card) or is_owned(peek, page, event, owner)
+        return EventDetails(event, peek, page, owned, warnings)
+
+    def _reading[T](self, work: Callable[[CalendarScope], T]) -> tuple[T, tuple[str, ...]]:
+        results: list[T] = []
+        try:
+            with self._deps.scope(READ_OPTIONS) as scope:
+                results.append(work(scope))
+        except CleanupError as failure:
+            if not results:
+                raise
+            return results[0], (error_text(failure),)
+        return results[0], ()
 
     def respond(self, request: RsvpRequest, deadline: Deadline) -> RsvpResult:
         review = self._policy.review(request)
         day = self._locations.day_of(request.event_id)
-        if request.dry_run:
-            dry = RsvpOutcome(changed=False, verified=False, detail=DRY_RUN_DETAIL)
-            return RsvpResult(request, dry, review, FocusOutcome.NOT_NEEDED)
         with self._deps.scope(RESPOND_OPTIONS) as scope:
             page = self._week_of(scope, deadline, day)
-            _found, button = pick_event(page.root, self._deps.zone, request.event_id)
-            peek = self._cards.open(scope.cleanup, button)
+            event, button = pick_event(page.root, self._deps.zone, request.event_id)
+            peek = self._cards.open(scope.cleanup, button, event)
             responder = Responder(
                 self._deps.gateway,
                 self._deps.waiter,
                 self._cards,
                 self._deps.guard,
+                event,
+                self._collect(page),
+                deadline,
                 lambda: self._reopen(scope, request.event_id),
             )
-            outcome = responder.respond(scope.cleanup, peek, request, review)
+            act = responder.rehearse if request.dry_run else responder.respond
+            outcome = act(scope.cleanup, peek, request, review)
         return RsvpResult(request, outcome, review, scope.focus)
 
     def _navigator(self, scope: CalendarScope, deadline: Deadline) -> CalendarNavigator:
@@ -152,4 +218,4 @@ class CalendarService:
             return None
         if len(matches) > 1:
             raise AmbiguousTargetError("several events now share this id", [])
-        return self._cards.open(scope.cleanup, matches[0][1])
+        return self._cards.open(scope.cleanup, matches[0][1], matches[0][0])

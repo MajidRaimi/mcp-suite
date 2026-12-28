@@ -23,10 +23,10 @@ def test_loaded_block_wording(tmp_path: Path) -> None:
     block = instructions_block(store, OWNER)
 
     assert block.startswith(
-        "Everything you write through this server is sent as Alex Example at once, with no "
-        "draft step. Write in Alex Example's voice as described below. These hard rules are "
-        "checked before anything is sent, and a send that breaks one is rejected with the "
-        "list of problems: Email: "
+        "Everything you write through this server goes out as Alex Example. Write in Alex "
+        "Example's voice as described below. These hard rules are checked before anything is "
+        "sent or saved as a draft, and a text that breaks one is rejected with the list of "
+        "problems: Email: "
     )
     assert " Teams: " in block
     assert (
@@ -82,7 +82,7 @@ def test_default_owner_wording(tmp_path: Path) -> None:
 
     block = instructions_block(store, Owner())
 
-    assert "sent as the user at once" in block
+    assert "goes out as the user." in block
     assert "Write in the user's voice" in block
     assert "Email: no hard rules are configured. Teams: no hard rules are configured." in block
 

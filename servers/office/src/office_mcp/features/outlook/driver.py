@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from office_mcp.features.outlook.ax import OUTLOOK_APP_NAME, OUTLOOK_BUNDLE, AxOutlook
 from office_mcp.features.outlook.gateway import OutlookGateway
 from office_mcp.features.outlook.health import require_working
+from office_mcp.features.outlook.notices import Notices
+from office_mcp.features.outlook.popups import OutlookPopupMenus
 from office_mcp.features.outlook.rows import RefRegistry, RowFinder
 from office_mcp.features.outlook.scope import OutlookScope
 from office_mcp.shared.ax import AxApp
@@ -34,16 +36,19 @@ class OutlookDriver:
     rows: RowFinder
     registry: RefRegistry
     focus: FocusPolicy
-    health: Callable[[], None]
+    health: Callable[[], tuple[str, ...]]
     front: FrontHook
+    notices: Notices = field(default_factory=Notices)
 
     def scope(self, options: ScopeOptions) -> OutlookScope:
         return OutlookScope(self, options)
 
 
-def health_check(gateway: OutlookGateway, now: Callable[[], datetime]) -> Callable[[], None]:
-    def check() -> None:
-        require_working(gateway.shallow_button_labels(), now())
+def health_check(
+    gateway: OutlookGateway, now: Callable[[], datetime]
+) -> Callable[[], tuple[str, ...]]:
+    def check() -> tuple[str, ...]:
+        return require_working(gateway.status_labels(), now()).warnings
 
     return check
 
@@ -53,10 +58,11 @@ def build_outlook_driver(runtime: Runtime, registry: RefRegistry) -> OutlookDriv
     events = runtime.outlook_events
     app = AxApp(runtime.backend, runtime.processes, OUTLOOK_BUNDLE, OUTLOOK_APP_NAME, waiter)
     windows = WindowLocator(app)
-    popups = PopupMenus(app, events, waiter)
+    popups = OutlookPopupMenus(app, events, waiter)
     gateway = AxOutlook(app, windows, popups, events)
     settings = runtime.settings
     front = FrontHook()
+    notices = Notices()
     return OutlookDriver(
         app=app,
         gateway=gateway,
@@ -67,9 +73,10 @@ def build_outlook_driver(runtime: Runtime, registry: RefRegistry) -> OutlookDriv
         events=events,
         workspace=runtime.workspace,
         waiter=waiter,
-        rows=RowFinder(gateway, waiter, runtime.today, registry, front),
+        rows=RowFinder(gateway, waiter, runtime.today, registry, front, notices),
         registry=registry,
         focus=FocusPolicy(settings.restore_frontmost, settings.idle_seconds),
         health=health_check(gateway, runtime.now),
         front=front,
+        notices=notices,
     )

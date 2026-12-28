@@ -80,6 +80,16 @@ FORBIDDEN_MENU_WORDS: frozenset[str] = frozenset(
         "Meet now",
         "Pin for everyone",
         "Toggle Unread",
+        "Permanent delete",
+        "Delete rule",
+        "Run rule now",
+        "Sharing Permissions...",
+        "Send in Mail",
+        "Create profile",
+        "Manage Profiles",
+        "Accounts...",
+        "Get Diagnostics",
+        "Add Email Account",
     }
 )
 FOLDED_FORBIDDEN = frozenset(" ".join(word.casefold().split()) for word in FORBIDDEN_MENU_WORDS)
@@ -142,6 +152,21 @@ class MenuBar:
     def entries(self, top: str) -> list[MenuEntry]:
         menu = self._top_menu(top)
         return self._collect(menu, (top,)) if menu is not None else []
+
+    def entries_under(self, path: tuple[str, ...]) -> list[MenuEntry] | None:
+        menu = self._top_menu(path[0]) if path else None
+        for title in path[1:]:
+            item = self._titled(menu, title) if menu is not None else None
+            menu = self._submenu(item) if item is not None else None
+        return self._collect(menu, path) if menu is not None else None
+
+    def has_menu(self, top: str) -> bool:
+        return self._top_menu(top) is not None
+
+    def _titled(self, menu: object, title: str) -> object | None:
+        return next(
+            (item for item in self._items(menu) if self._app.text(item, "AXTitle") == title), None
+        )
 
     def entry(self, path: tuple[str, ...], shortcut: Shortcut | None = None) -> MenuEntry:
         if len(path) < 2:

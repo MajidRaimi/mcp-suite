@@ -29,8 +29,10 @@ class TeamsWritingService:
     ) -> ReactionResult:
         return self._reactions.react(chat, message_id, reaction, remove, deadline)
 
-    def delete_message(self, chat: str, message_id: str, deadline: Deadline) -> ActionResult:
-        return self._deletion.delete(chat, message_id, deadline)
+    def delete_message(
+        self, chat: str, message_id: str, deadline: Deadline, dry_run: bool = False
+    ) -> ActionResult:
+        return self._deletion.delete(chat, message_id, deadline, dry_run)
 
     def mark_unread(self, chat: str, deadline: Deadline) -> ActionResult:
         return self._unread.mark_unread(chat, deadline)

@@ -137,12 +137,14 @@ class TeamsWritingTools:
             )
         )
 
-    def teams_delete_message(self, chat: ChatRef, message_id: MessageId) -> Record:
-        return self._runner.write(
-            lambda deadline: (
-                self._writing.get().delete_message(chat, message_id, deadline).to_record()
-            )
-        )
+    def teams_delete_message(
+        self, chat: ChatRef, message_id: MessageId, dry_run: bool = False
+    ) -> Record:
+        def work(deadline: Deadline) -> Record:
+            writing = self._writing.get()
+            return writing.delete_message(chat, message_id, deadline, dry_run).to_record()
+
+        return self._runner.write(work)
 
     def teams_mark_unread(self, chat: ChatRef) -> Record:
         return self._runner.write(

@@ -7,6 +7,7 @@ from pathlib import Path
 from fakes.drivers import FAKE_NOW, FAKE_TODAY, OutlookRig, outlook_rig
 from fakes.outlook_gateway import FakeOutlookGateway
 from fakes.workspace import FakeWorkspace
+from office_mcp.features.outlook.mail.reader import MailReader
 from office_mcp.features.outlook.mail.search import SearchService
 from office_mcp.features.outlook.mail.service import MailService
 from office_mcp.features.outlook.people.service import PeopleService
@@ -14,6 +15,7 @@ from office_mcp.features.outlook.rows import SearchScope
 from office_mcp.features.outlook.service import OutlookService
 from office_mcp.features.outlook.window import FocusedTab
 from office_mcp.shared.errors import UiTimeoutError
+from office_mcp.shared.menus import MenuEntry
 from office_mcp.shared.node import Node
 
 UNREAD_PREFIX = "Unread, "
@@ -251,6 +253,20 @@ class FakeDownloads:
 
 
 @dataclass
+class FakeFacts:
+    shown: tuple[str, ...] = ()
+    entries: list[MenuEntry] = field(default_factory=list)
+    menus_read: int = 0
+
+    def notices(self) -> tuple[str, ...]:
+        return self.shown
+
+    def message_menu(self) -> list[MenuEntry]:
+        self.menus_read += 1
+        return list(self.entries)
+
+
+@dataclass
 class MailRig:
     rig: OutlookRig
     gateway: MailGateway
@@ -266,7 +282,9 @@ def mail_rig(
     scope: SearchScope | None = SearchScope.MAILBOX,
     suggestions: FakeSuggestions | None = None,
     ignored_unread: int = 0,
+    facts: FakeFacts | None = None,
 ) -> MailRig:
+    facts = facts or FakeFacts()
     rig = outlook_rig(gateway, workspace=FakeWorkspace(frontmost=OWNER_APP))
     driver = rig.driver
     marker = FakeUnreadMarker(gateway, ignored_unread)
@@ -278,6 +296,7 @@ def mail_rig(
         lambda: FAKE_TODAY,
         lambda: FAKE_NOW,
         marker,
+        driver.notices,
     )
     control = FakeScopeControl(gateway, scope)
     source = suggestions or FakeSuggestions()
@@ -285,8 +304,94 @@ def mail_rig(
         core,
         SearchService(core, driver.rows, gateway, control),
         PeopleService(source, driver.scope, driver.waiter),
+        MailReader(core, facts),
         None,
         lambda: OWNER_EMAIL,
         lambda: FAKE_TODAY,
     )
     return MailRig(rig, gateway, marker, core, control, source, mail)
+
+
+@dataclass(frozen=True)
+class Thread:
+    header: str
+    members: tuple[Node, ...]
+
+
+class ThreadGateway(MailGateway):
+    def __init__(
+        self,
+        rows: list[Node],
+        folders: list[Node],
+        threads: dict[object, Thread],
+    ) -> None:
+        super().__init__(rows=rows, folders=folders, tab=None)
+        self.threads = threads
+        self.closed: dict[object, Node] = {}
+        self.read_on_deselect = True
+
+    def select(self, node: Node) -> None:
+        inside = self._thread_of(node.handle)
+        for handle in [handle for handle in self.closed if handle != inside]:
+            self._fold(handle)
+        thread = self.threads.get(node.handle)
+        if thread is None or node.handle in self.closed:
+            self._leave_for(node)
+            return
+        self._unfold(node.handle, thread)
+        self._leave_for(thread.members[0])
+
+    def collapse_selected(self) -> None:
+        self.calls.append("collapse")
+        for handle in list(self.closed):
+            if any(self._thread_of(selected) == handle for selected in self.selected):
+                self._fold(handle)
+                self.selected = {handle}
+
+    def _leave_for(self, node: Node) -> None:
+        for handle in self.selected - {node.handle} - self.kept_unread:
+            self._mark_read(handle)
+        super().select(node)
+
+    def cancel_search(self) -> None:
+        super().cancel_search()
+        self.rows = list(self.folder_rows_by_name.get(self.folder, self.rows))
+
+    def unread_members(self) -> list[object]:
+        return [
+            member.handle
+            for thread in self.threads.values()
+            for member in self._current(thread)
+            if member.description.startswith(UNREAD_PREFIX)
+        ]
+
+    def _thread_of(self, handle: object) -> object | None:
+        return next(
+            (
+                header
+                for header, thread in self.threads.items()
+                if handle == header or handle in {member.handle for member in thread.members}
+            ),
+            None,
+        )
+
+    def _current(self, thread: Thread) -> tuple[Node, ...]:
+        shown = {row.handle: row for row in self.rows}
+        return tuple(shown.get(member.handle, member) for member in thread.members)
+
+    def _unfold(self, handle: object, thread: Thread) -> None:
+        index = next(n for n, row in enumerate(self.rows) if row.handle == handle)
+        self.closed[handle] = self.rows[index]
+        header = replace(self.rows[index], description=thread.header)
+        self.rows[index : index + 1] = [header, *thread.members]
+
+    def _fold(self, handle: object) -> None:
+        original = self.closed.pop(handle)
+        thread = self.threads[handle]
+        self.threads[handle] = replace(thread, members=self._current(thread))
+        inside = {member.handle for member in thread.members}
+        self.rows = [
+            original if row.handle == handle else row
+            for row in self.rows
+            if row.handle not in inside
+        ]
