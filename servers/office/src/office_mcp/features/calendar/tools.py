@@ -73,14 +73,22 @@ class CalendarTools:
         include_canceled: bool = False,
         limit: int = 100,
         offset: int = 0,
+        refresh: bool = False,
     ) -> Record:
+        def recall() -> Record | None:
+            calendar = self._calendar.get()
+            query = calendar.query(start, days, include_canceled, limit)
+            kept = calendar.recent(query)
+            return None if kept is None else events_record(kept, checked_offset(offset, "offset"))
+
         def work(deadline: Deadline) -> Record:
             calendar = self._calendar.get()
             query = calendar.query(start, days, include_canceled, limit)
             first = checked_offset(offset, "offset")
             return events_record(calendar.listing(query, deadline), first)
 
-        return self._runner.read(work)
+        kept = None if refresh else self._runner.unlocked(recall)
+        return self._runner.read(work) if kept is None else kept
 
     def calendar_event(
         self, event: str, notes_offset: int = 0, attendees_offset: int = 0

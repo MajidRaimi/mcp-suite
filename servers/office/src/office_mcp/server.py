@@ -21,6 +21,7 @@ from office_mcp.shared.registry import ToolGroup, ToolSpec, annotations_for
 from office_mcp.shared.settings import TRANSPORTS, Settings, parse_port, parse_transport
 
 STREAMABLE_HTTP_PATH = "/mcp"
+UPFRONT_META = {"anthropic/alwaysLoad": True}
 
 
 def server_instructions(container: Container, tools: Set[str]) -> str:
@@ -32,12 +33,13 @@ def server_instructions(container: Container, tools: Set[str]) -> str:
     return text.instructions(container.owner, settings.zone.name, groups, tools, block)
 
 
-def strict_tool(spec: ToolSpec) -> Tool:
+def strict_tool(spec: ToolSpec, upfront: bool = False) -> Tool:
     tool = Tool.from_function(
         spec.function,
         name=spec.name,
         description=spec.description,
         annotations=annotations_for(spec.effect),
+        meta=dict(UPFRONT_META) if upfront else None,
     )
     arguments = tool.fn_metadata.arg_model
     arguments.model_config["extra"] = "forbid"
@@ -49,10 +51,11 @@ def strict_tool(spec: ToolSpec) -> Tool:
 def create_server(container: Container) -> MCPServer:
     specs = exposed_specs(container)
     names = frozenset(spec.name for spec in specs)
+    upfront = container.settings.tool_policy.upfront
     server = MCPServer(
         "office",
         instructions=server_instructions(container, names),
-        tools=[strict_tool(spec) for spec in specs],
+        tools=[strict_tool(spec, spec.name in upfront) for spec in specs],
     )
     server.custom_route("/health", methods=["GET"], include_in_schema=False)(health)
     return server

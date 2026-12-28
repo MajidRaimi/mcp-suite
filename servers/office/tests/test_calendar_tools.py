@@ -78,6 +78,7 @@ def test_tool_parameters_match_the_catalogue() -> None:
         "include_canceled",
         "limit",
         "offset",
+        "refresh",
     ]
     assert list(inspect.signature(tools.calendar_respond).parameters) == [
         "event",

@@ -28,6 +28,7 @@ def events_record(listing: EventListing, offset: int) -> dict[str, Any]:
         "events": shown,
         "truncated": truncated,
         "next_offset": following if truncated else None,
+        "age_seconds": listing.age_seconds,
         "warnings": list(listing.warnings),
     }
 

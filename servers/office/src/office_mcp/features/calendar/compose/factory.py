@@ -4,13 +4,13 @@ from dataclasses import dataclass
 from datetime import tzinfo
 
 from office_mcp.features.calendar.compose.availability import AvailabilityReader
-from office_mcp.features.calendar.compose.ax import AxFormGateway, QuartzTypist
+from office_mcp.features.calendar.compose.ax import AxFormGateway
 from office_mcp.features.calendar.compose.desk import ComposeDeps
-from office_mcp.features.calendar.compose.gateway import Typist
 from office_mcp.features.calendar.compose.service import EventWriter
 from office_mcp.features.calendar.entry import calendar_scope
 from office_mcp.features.calendar.factory import build_calendar_gateway
 from office_mcp.features.calendar.locations import EventLocations
+from office_mcp.features.calendar.nudge import QuartzTypist, Typist
 from office_mcp.features.teams.driver import TeamsDriver
 from office_mcp.shared.drafts import TextGuard
 from office_mcp.shared.runtime import Runtime

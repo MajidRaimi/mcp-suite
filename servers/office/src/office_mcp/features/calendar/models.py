@@ -163,6 +163,10 @@ class CalendarEvent:
         }
 
 
+def sort_key(event: CalendarEvent) -> tuple[str, bool, str, str]:
+    return (event.day.isoformat(), not event.all_day, event.start.isoformat(), event.subject)
+
+
 @dataclass(frozen=True)
 class Responses:
     accepted: int | None = None
@@ -325,6 +329,7 @@ class EventListing:
     query: EventQuery
     events: tuple[CalendarEvent, ...]
     warnings: tuple[str, ...] = ()
+    age_seconds: int = 0
 
 
 @dataclass(frozen=True)

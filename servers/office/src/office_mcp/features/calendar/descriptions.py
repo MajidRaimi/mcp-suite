@@ -22,7 +22,9 @@ def calendar_events(owner: Owner) -> str:
         "inside the range. Canceled events are left out unless include_canceled is true. At "
         "most `limit` events come back at once: when truncated is true, call again with "
         "`offset` set to next_offset. A warning says when Teams shows fewer events than it "
-        "counts. An id holds the day, subject, times, organizer and canceled state, so it stays "
+        "counts. A week read less than a minute ago is answered from memory without touching "
+        "Teams (`age_seconds` above 0); pass refresh=true to read it again. An "
+        "id holds the day, subject, times, organizer and canceled state, so it stays "
         f"valid until one of them changes. {SCREEN_NOTE} {INJECTION_RULE}"
     )
 

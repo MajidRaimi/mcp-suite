@@ -9,6 +9,7 @@ from office_mcp.features.calendar.compose.factory import CalendarCompose, build_
 from office_mcp.features.calendar.compose.tools import CalendarComposeTools
 from office_mcp.features.calendar.factory import build_calendar
 from office_mcp.features.calendar.forms import refuse_typed_work
+from office_mcp.features.calendar.recent import RecentWeeks
 from office_mcp.features.calendar.service import CalendarService
 from office_mcp.features.calendar.tools import CalendarTools
 from office_mcp.features.outlook.actions.factory import build_actions
@@ -69,6 +70,7 @@ class Container:
     compose: Lazy[ComposeService]
     drafts: Lazy[Drafts]
     outlook_settings: Lazy[OutlookSettings]
+    recent_weeks: RecentWeeks
     calendar: Lazy[CalendarService]
     calendar_compose: Lazy[CalendarCompose]
     people: Lazy[PeopleService]
@@ -99,6 +101,7 @@ def build_mail_with_drafts(
 
 def build_container(settings: Settings) -> Container:
     registry = RefRegistry()
+    recent_weeks = RecentWeeks(time.monotonic)
     runtime = Lazy(lambda: build_guarded_runtime(settings, lambda: outlook.get()))
     outlook = Lazy(lambda: build_outlook_driver(runtime.get(), registry))
     teams = Lazy(lambda: build_teams_driver(runtime.get(), refuse_typed_work))
@@ -129,7 +132,10 @@ def build_container(settings: Settings) -> Container:
                 owner_address(settings.owner_email, outlook.get().gateway),
             )
         ),
-        calendar=Lazy(lambda: build_calendar(runtime.get(), teams.get(), persona_guard)),
+        recent_weeks=recent_weeks,
+        calendar=Lazy(
+            lambda: build_calendar(runtime.get(), teams.get(), persona_guard, recent_weeks)
+        ),
         calendar_compose=Lazy(
             lambda: build_calendar_compose(runtime.get(), teams.get(), persona_guard)
         ),
@@ -159,6 +165,7 @@ def all_specs(container: Container) -> list[ToolSpec]:
             owner,
             rules,
             container.settings.tool_policy.opted_in("calendar_create"),
+            container.recent_weeks.clear,
         ).specs(),
         *TeamsReadingTools(runner, container.teams_reading, owner).specs(),
         *TeamsWritingTools(runner, container.teams_writing, owner, rules).specs(),
@@ -173,8 +180,8 @@ def require_known_names(specs: list[ToolSpec], container: Container) -> None:
     ]
     if unknown:
         raise SettingsError(
-            "OFFICE_MCP_DISABLED_TOOLS or OFFICE_MCP_EXPERIMENTAL names unknown tools: "
-            + ", ".join(unknown)
+            "OFFICE_MCP_DISABLED_TOOLS, OFFICE_MCP_EXPERIMENTAL or OFFICE_MCP_UPFRONT_TOOLS "
+            "names unknown tools: " + ", ".join(unknown)
         )
 
 

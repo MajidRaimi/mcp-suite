@@ -58,12 +58,14 @@ class CalendarComposeTools:
         owner: Owner,
         rules_text: Callable[[Channel], str] | None = None,
         saves_repeats: bool = False,
+        on_change: Callable[[], None] = lambda: None,
     ) -> None:
         self._runner = runner
         self._compose = compose
         self._owner = owner
         self._rules_text = rules_text
         self._saves_repeats = saves_repeats
+        self._on_change = on_change
 
     def specs(self) -> list[ToolSpec]:
         owner = self._owner
@@ -188,9 +190,13 @@ class CalendarComposeTools:
         )
 
     def _write(self, work: Work) -> Record:
-        return self._runner.write(
-            lambda deadline: work(self._compose.get(), deadline).to_record(), SEND_BUDGET
-        )
+        def run(deadline: Deadline) -> Record:
+            try:
+                return work(self._compose.get(), deadline).to_record()
+            finally:
+                self._on_change()
+
+        return self._runner.write(run, SEND_BUDGET)
 
 
 def write_spec(

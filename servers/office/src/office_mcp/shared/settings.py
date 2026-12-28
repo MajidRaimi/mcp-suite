@@ -222,12 +222,14 @@ def parse_allowed_hosts(raw: str | None) -> tuple[str, ...]:
 
 def parse_tool_policy(env: Mapping[str, str]) -> ToolPolicy:
     disabled = parse_names(env_value(env, "DISABLED_TOOLS"))
+    upfront = parse_names(env_value(env, "UPFRONT_TOOLS"))
     if parse_bool(env_value(env, "READ_ONLY"), f"{PREFIX}READ_ONLY", False):
         return ToolPolicy(
             groups=frozenset({ToolGroup.READ}),
             disabled=disabled,
             experimental=frozenset(),
             all_experimental=False,
+            upfront=upfront,
         )
     experimental = parse_names(env_value(env, "EXPERIMENTAL"))
     return ToolPolicy(
@@ -235,6 +237,7 @@ def parse_tool_policy(env: Mapping[str, str]) -> ToolPolicy:
         disabled=disabled,
         experimental=frozenset(name for name in experimental if name.lower() != ALL),
         all_experimental=any(name.lower() == ALL for name in experimental),
+        upfront=upfront,
     )
 
 

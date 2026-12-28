@@ -219,7 +219,8 @@ def registry_table() -> list[Expectation]:
             "3.4",
             f"{module}:ToolPolicy",
             "(groups: frozenset[ToolGroup], disabled: frozenset[str], "
-            "experimental: frozenset[str], all_experimental: bool) -> None",
+            "experimental: frozenset[str], all_experimental: bool, "
+            "upfront: frozenset[str] = frozenset()) -> None",
         ),
         sig("3.4", f"{module}:ToolPolicy.allows", "(self, spec: ToolSpec) -> bool"),
         sig("3.4", f"{module}:ToolPolicy.opted_in", "(self, name: str) -> bool"),
