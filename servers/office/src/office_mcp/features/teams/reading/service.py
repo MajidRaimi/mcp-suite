@@ -17,7 +17,13 @@ from office_mcp.features.teams.messages.service import ChatRead, MessageService
 from office_mcp.features.teams.reading.unread import UnreadKeeper
 from office_mcp.features.teams.reading.view import ReadScope, ReadScopeFactory
 from office_mcp.features.teams.replies.service import needs_reply
-from office_mcp.features.teams.scoped import Finished, finish_in_scope
+from office_mcp.features.teams.scoped import (
+    Afterwards,
+    Finished,
+    LeavingNotes,
+    answer_in_scope,
+    at_once,
+)
 from office_mcp.features.teams.search.models import SearchResult
 from office_mcp.features.teams.search.service import SearchReader, checked_query
 from office_mcp.shared.runner import Deadline
@@ -67,11 +73,17 @@ def empty_notes(read: ChatRead, before: str | None) -> tuple[str, ...]:
 
 class TeamsReadingService:
     def __init__(
-        self, readers: TeamsReaders, scope: ReadScopeFactory, today: Callable[[], date]
+        self,
+        readers: TeamsReaders,
+        scope: ReadScopeFactory,
+        today: Callable[[], date],
+        afterwards: Afterwards = at_once,
     ) -> None:
         self._readers = readers
         self._scope = scope
         self._today = today
+        self._afterwards = afterwards
+        self._leaving = LeavingNotes()
 
     def chats(self, unread_only: bool, section: str | None, limit: int) -> list[Chat]:
         return self._run(
@@ -146,7 +158,7 @@ class TeamsReadingService:
         return ChatReading(read.conversation, outcome.restored, (*notes, *outcome.notes))
 
     def _run[T](self, work: Callable[[ReadScope], T]) -> Finished[ReadScope, T]:
-        return finish_in_scope(self._scope, RESTORING, work)
+        return answer_in_scope(self._scope, RESTORING, work, self._leaving, self._afterwards)
 
     def _noted[T](
         self,

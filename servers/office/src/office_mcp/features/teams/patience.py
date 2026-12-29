@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from office_mcp.features.teams.gateway import TeamsGateway
 from office_mcp.shared.errors import OfficeError, error_text
@@ -11,6 +11,7 @@ from office_mcp.shared.waiting import Waiter
 
 FIRST_LOOK = 6.0
 SECOND_LOOK = 12.0
+LOOK_POLL = 0.1
 
 
 def look_only(_root: Node) -> None:
@@ -56,7 +57,8 @@ class Patience:
         return True
 
     def _watch[T](self, look: Callable[[Node], T | None], seconds: float) -> T | None:
-        return self.waiter.until(lambda: look(self.gateway.snapshot()), seconds)
+        keen = replace(self.waiter, poll=LOOK_POLL)
+        return keen.until(lambda: look(self.gateway.snapshot()), seconds)
 
     def _clear_the_way(self) -> None:
         with suppress(OfficeError):

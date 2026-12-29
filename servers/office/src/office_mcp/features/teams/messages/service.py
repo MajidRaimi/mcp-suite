@@ -9,6 +9,7 @@ from office_mcp.features.teams.chats.opener import ChatOpener, OpenedChat
 from office_mcp.features.teams.gateway import TeamsGateway
 from office_mcp.features.teams.header import open_thread_id
 from office_mcp.features.teams.messages.models import Conversation, Message
+from office_mcp.features.teams.messages.newest import quiet_for_newest
 from office_mcp.features.teams.messages.parse import first_content, parse_messages
 from office_mcp.shared.node import Node
 from office_mcp.shared.runner import Deadline
@@ -46,7 +47,10 @@ class MessageService:
         deadline: Deadline | None = None,
         before: str | None = None,
     ) -> ChatRead:
-        opened = self._opener.open(query, for_write=False)
+        wanted = limit if limit > 0 and older <= 0 and before is None else None
+        opened = self._opener.open_to_read(
+            query, lambda row: quiet_for_newest(wanted, row.chat, self._zone)
+        )
         pages = LoadedPages(parse_messages(opened.root, self._zone))
         root = self._load_pages(opened, pages, limit, max(older, 0), deadline, before)
         messages = pages.messages(before)

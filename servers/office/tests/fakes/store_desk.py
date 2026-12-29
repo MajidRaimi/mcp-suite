@@ -78,7 +78,7 @@ def desk(
     bodies = StoredBodies(index, tables.bodies, folder)
     texts = BodyTexts(index, tables, bodies)
     registry = RefRegistry()
-    settling = Settling(ChangeStamp(folder / "changed"), 8.0)
+    settling = Settling(ChangeStamp(folder / "changed"), 60.0)
     mail = LocalMail(
         store,
         tables,

@@ -144,6 +144,7 @@ def build_local(
 def build_container(settings: Settings) -> Container:
     registry = RefRegistry()
     stamps = change_stamps(settings)
+    runner = build_runner(settings, stamps.apps.mark)
     recent_weeks = RecentWeeks(time.monotonic, on_clear=stamps.calendar.mark)
     runtime = Lazy(lambda: build_guarded_runtime(settings, lambda: outlook.get()))
     outlook = Lazy(lambda: build_outlook_driver(runtime.get(), registry))
@@ -157,7 +158,7 @@ def build_container(settings: Settings) -> Container:
     return Container(
         settings=settings,
         owner=Owner(settings.owner_name, settings.owner_email),
-        runner=build_runner(settings, stamps.apps.mark),
+        runner=runner,
         runtime=runtime,
         registry=registry,
         outlook=outlook,
@@ -184,7 +185,7 @@ def build_container(settings: Settings) -> Container:
             lambda: build_calendar_compose(runtime.get(), teams.get(), persona_guard)
         ),
         people=Lazy(lambda: build_people(runtime.get(), outlook.get())),
-        teams_reading=Lazy(lambda: build_teams_reading(runtime.get(), teams.get())),
+        teams_reading=Lazy(lambda: build_teams_reading(runtime.get(), teams.get(), runner.later)),
         teams_writing=Lazy(lambda: build_teams_writing(runtime.get(), teams.get(), persona_guard)),
         local=local,
     )

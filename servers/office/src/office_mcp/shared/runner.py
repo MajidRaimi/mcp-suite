@@ -110,6 +110,7 @@ class Runner:
         on_write: Callable[[], None] | None = None,
     ) -> None:
         self._on_write = on_write or (lambda: None)
+        self._unfinished: list[Callable[[], None]] = []
         self._lock = lock
         self._clock = clock
         self._lock_timeout = lock_timeout
@@ -147,9 +148,26 @@ class Runner:
             try:
                 return work(waited)
             finally:
-                self._lock.release()
+                self._let_go()
         except OfficeError as error:
             raise ToolError(error_text(error)) from error
+
+    def later(self, finish: Callable[[], None]) -> None:
+        self._unfinished.append(finish)
+
+    def _let_go(self) -> None:
+        if self._unfinished:
+            threading.Thread(target=self._finish, name="office-finishing").start()
+        else:
+            self._lock.release()
+
+    def _finish(self) -> None:
+        try:
+            while self._unfinished:
+                self._unfinished.pop()()
+        finally:
+            self._unfinished.clear()
+            self._lock.release()
 
     def _acquire(self, lock_timeout: float) -> float:
         started = self._clock()

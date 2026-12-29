@@ -4,7 +4,8 @@ from collections.abc import Iterator
 from contextlib import suppress
 
 from office_mcp.features.teams.rail import TeamsApp, rail_button
-from office_mcp.shared.ax import MENU_OPEN_CODES, AxApp, as_bool
+from office_mcp.features.teams.whole_tree import WholeTrees
+from office_mcp.shared.ax import MENU_OPEN_CODES, AxApp, as_bool, as_sequence
 from office_mcp.shared.errors import ElementNotFoundError, MenuStuckError, OfficeError
 from office_mcp.shared.events import InputEvents, Key, Shortcut
 from office_mcp.shared.menus import ITEM_ROLES
@@ -52,10 +53,17 @@ def find_menu(root: Node) -> Node | None:
 
 
 class AxTeams:
-    def __init__(self, app: AxApp, events: InputEvents, waiter: Waiter) -> None:
+    def __init__(
+        self,
+        app: AxApp,
+        events: InputEvents,
+        waiter: Waiter,
+        trees: WholeTrees | None = None,
+    ) -> None:
         self._app = app
         self._events = events
         self._waiter = waiter
+        self._trees = trees if trees is not None else WholeTrees(app, None)
         self._main: object | None = None
 
     def snapshot(self) -> Node:
@@ -63,11 +71,14 @@ class AxTeams:
         windows = self._standard_windows()
         if len(windows) < 2:
             self._main = self._app.window_or_launch(self._is_standard)
-            return self._app.snapshot(self._main)
+            return self._trees.build(self._main)
         return self._main_window(windows)
 
     def look(self, node: Node) -> Node:
-        return self._app.snapshot(self.element(node))
+        return self._trees.build(self.element(node))
+
+    def child_count(self, node: Node) -> int:
+        return len(list(as_sequence(self._app.attribute(self.element(node), "AXChildren"))))
 
     def press(self, node: Node) -> None:
         self._app.perform(self.element(node), PRESS, node.label())
@@ -156,7 +167,7 @@ class AxTeams:
     def _main_window(self, windows: list[object]) -> Node:
         roots: list[Node] = []
         for window in sorted(windows, key=self._unlikely_main):
-            root = self._app.snapshot(window)
+            root = self._trees.build(window)
             if rail_button(root, TeamsApp.CHAT) is not None:
                 self._main = window
                 return root

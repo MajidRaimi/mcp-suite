@@ -19,6 +19,7 @@ MESSAGE_PREFIX = "Message from "
 GROUP_CHAT_PREFIX = "Group chat "
 PERSON_PREFIX = "Person "
 SUGGESTION_PREFIX = "Suggestion "
+ANSWER_FOOTER = "Press Enter"
 FILE = re.compile(r"^[A-Za-z0-9 ]{1,30} result (?P<name>.+)$", re.DOTALL)
 FIELD_SEPARATOR = ", "
 TELLING_LENGTH = 4
@@ -35,6 +36,15 @@ def search_input(root: Node) -> Node | None:
 
 def search_popup(root: Node) -> Node | None:
     return root.find(lambda node: node.dom_id.startswith(POPUP_PREFIX))
+
+
+def answers_typed_text(root: Node) -> bool:
+    popup = search_popup(root)
+    return popup is not None and popup.find(is_answer_footer) is not None
+
+
+def is_answer_footer(node: Node) -> bool:
+    return node.role == STATIC_TEXT and own_text(node).startswith(ANSWER_FOOTER)
 
 
 def shown_items(root: Node) -> list[Node]:

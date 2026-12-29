@@ -46,6 +46,7 @@ PDF = search_item(
 PERSON = search_item("Person Atlas Example (AEXAMPLE) ENGINEER", ("Atlas", " Example"))
 MORE = search_item("See more messages for atlas", ("See more messages for ", "atlas"))
 FILTER = search_item("Messages", ("Messages",))
+FOOTER = search_item("Press Enter to view all results", ("Press ", "Enter", " to view all results"))
 RECENT = (
     search_item("Person Carol Sample (CSAMPLE) ANALYST", ("Carol Sample",)),
     search_item("Group chat Weekly sync, Carol Sample", ("Weekly sync",), "Carol Sample"),
@@ -142,6 +143,43 @@ def test_search_types_the_query_reads_results_and_clears_the_box() -> None:
     assert gateway.keys == [Shortcut(Key.ESCAPE), Shortcut(Key.ESCAPE)]
     assert set(gateway.focused) == {"search-box"}
     assert gateway.pressed == []
+
+
+def test_a_list_with_the_answer_footer_is_an_answer_even_without_a_match() -> None:
+    person = search_item("Person Alice Example (AEXAMPLE) ENGINEER", ("Alice Example",))
+    gateway = scripted(person, FOOTER, empty=RECENT)
+
+    found = reading(gateway).search("Alyce")
+
+    assert [result.match for result in found.value] == [Match.NONE]
+    assert found.notes == (UNMATCHED,)
+    assert gateway.values == [("search-box", "Alyce"), ("search-box", "")]
+
+
+def test_an_empty_list_with_the_answer_footer_means_that_nothing_was_found() -> None:
+    gateway = scripted(FILTER, FOOTER, empty=RECENT)
+
+    found = reading(gateway).search("zzqx")
+
+    assert found.value == []
+    assert found.notes == ()
+    assert gateway.values == [("search-box", "zzqx"), ("search-box", "")]
+
+
+def test_the_list_teams_opens_with_is_replaced_by_the_answer_that_has_the_footer() -> None:
+    gateway = scripted(*TYPEAHEAD, FOOTER, empty=RECENT)
+
+    def on_value(_node: Node, value: str) -> None:
+        early = [typed(value, *RECENT)] * 3
+        gateway.show(*early, typed(value, *TYPEAHEAD, FOOTER)) if value else gateway.show(idle())
+
+    gateway.on_value = on_value
+
+    found = reading(gateway).search("atlas")
+
+    assert len(found.value) == 6
+    assert not any("Carol" in result.text for result in found.value)
+    assert gateway.values == [("search-box", "atlas"), ("search-box", "")]
 
 
 def test_search_without_suggestions_returns_empty_and_still_clears() -> None:

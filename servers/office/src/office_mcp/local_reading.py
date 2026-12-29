@@ -23,7 +23,7 @@ from office_mcp.shared.local_store import LocalStore, StoreHealth
 from office_mcp.shared.runtime import Runtime
 from office_mcp.shared.settings import Settings
 
-MAIL_SETTLES_IN = 8.0
+MAIL_SETTLES_IN = 4.0
 CALENDAR_SETTLES_IN = 300.0
 
 

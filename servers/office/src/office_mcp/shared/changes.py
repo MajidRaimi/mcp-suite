@@ -33,6 +33,6 @@ class Settling:
     seconds: float
 
     @property
-    def active(self) -> bool:
+    def remaining(self) -> float:
         age = self.stamp.age()
-        return age is not None and age < self.seconds
+        return 0.0 if age is None else max(self.seconds - age, 0.0)

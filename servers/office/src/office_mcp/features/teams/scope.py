@@ -1,12 +1,18 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from office_mcp.features.teams.header import open_thread_id
+from office_mcp.features.teams.header import chat_header, open_thread_id
 from office_mcp.features.teams.patience import Patience
-from office_mcp.features.teams.rail import TeamsApp, rail_button, selected_app
-from office_mcp.features.teams.ready import await_rail, confirm_enhanced, enhanced_now, renew_tree
+from office_mcp.features.teams.rail import TeamsApp, is_selected, rail_button, selected_app
+from office_mcp.features.teams.ready import (
+    RENEWAL_GRACE,
+    await_rail,
+    confirm_enhanced,
+    enhanced_now,
+    renew_tree,
+)
 from office_mcp.shared.cleanup import CleanupStack
 from office_mcp.shared.errors import ElementNotFoundError, UiTimeoutError
 from office_mcp.shared.focus import FocusOutcome, ForegroundSession
@@ -22,6 +28,8 @@ RESTORE_VIEW = "restore the Teams view"
 CLOSE_POPUPS = "close Teams menus"
 NO_RAIL_VIEW = "Teams showed a page before that has no button on the rail; open it again by hand"
 NO_CHAT_BEFORE = "no chat was open before, and Teams now shows one"
+TURN_WAIT = 2.0
+TURN_POLL = 0.03
 CHAT_PANE_WAIT = 4.0
 
 
@@ -91,10 +99,7 @@ class TeamsScope:
         previous = enhanced_now(driver.app)
         self.cleanup.push(RESTORE_ENHANCED, lambda: self._restore_enhanced(previous))
         confirm_enhanced(driver.app, driver.waiter)
-        renew_tree(driver.app, driver.waiter)
-        if self._options.foreground:
-            self._start_session()
-        root = await_rail(driver.app, driver.gateway, driver.waiter)
+        root = self._first_look()
         driver.refuse_unfinished(root)
         self._renewed_at = driver.presses()
         view = TeamsView.of(root)
@@ -102,6 +107,22 @@ class TeamsScope:
         if self._options.restore_view:
             self.cleanup.push(RESTORE_VIEW, lambda: self._restore(view))
         self.cleanup.push(CLOSE_POPUPS, self._close_popups)
+
+    def _first_look(self) -> Node:
+        driver = self._driver
+        renew_tree(driver.app, driver.waiter)
+        renewed_at = driver.waiter.clock()
+        if self._options.foreground:
+            self._start_session()
+        root = await_rail(driver.app, driver.gateway, driver.waiter)
+        header = chat_header(root)
+        if header is None:
+            return root
+        driver.waiter.sleep(max(0.0, renewed_at + RENEWAL_GRACE - driver.waiter.clock()))
+        if driver.gateway.look(header).dom_id == header.dom_id:
+            return root
+        driver.renew_and_wait()
+        return driver.gateway.snapshot()
 
     def _start_session(self) -> None:
         driver = self._driver
@@ -111,12 +132,18 @@ class TeamsScope:
         self.cleanup.push(GIVE_FOCUS_BACK, session.__exit__)
 
     def _press_rail(self, root: Node, app: TeamsApp) -> None:
-        if selected_app(root) is app:
+        left = selected_app(root)
+        if left is app:
             return
         button = rail_button(root, app)
         if button is None:
             raise ElementNotFoundError(f"the Teams rail has no {app.name.title()} button")
-        self._driver.gateway.press(button)
+        gateway = self._driver.gateway
+        gateway.press(button)
+        previous = rail_button(root, left) if left is not None else None
+        if previous is not None:
+            keen = replace(self._driver.waiter, poll=TURN_POLL)
+            keen.until(lambda: not is_selected(gateway.look(previous)), TURN_WAIT)
 
     def _restore(self, view: TeamsView) -> None:
         self._renew_after_presses()
@@ -145,7 +172,7 @@ class TeamsScope:
     def _renew_after_presses(self) -> None:
         presses = self._driver.presses()
         if presses is None or presses != self._renewed_at:
-            self._driver.renew()
+            self._driver.renew_and_wait()
             self._renewed_at = presses
 
     def _close_popups(self) -> None:

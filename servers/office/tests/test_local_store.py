@@ -31,12 +31,13 @@ def local_store(
     folder: Path,
     health: Callable[[], StoreHealth] = lambda: StoreHealth(True),
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    sleep: Callable[[float], None] = lambda _: None,
 ) -> LocalStore:
     builder = StoreBuilder(folder / "HxStore.hxd")
     builder.add(Obj(0x4F, 0x200, 7))
     table = Table(0x4F, 0x200, lambda item: item.key, object_key)
     index = StoreIndex(StoreFile(builder.save(), lz4_inflater()), [table])
-    return LocalStore(index, health, now=now)
+    return LocalStore(index, health, now=now, sleep=sleep)
 
 
 def calm(folder: Path) -> Settling:
@@ -63,15 +64,32 @@ def test_answer_carries_the_health_warnings(tmp_path: Path) -> None:
     assert store.answer(lambda _: 1, calm(tmp_path)) == (1, ("Sign-in needed",))
 
 
-def test_no_answer_right_after_a_change(tmp_path: Path) -> None:
+def test_a_short_settling_time_is_waited_for(tmp_path: Path) -> None:
     clock = Moments()
-    settling = Settling(ChangeStamp(tmp_path / "changed", clock), 8.0)
+    waits: list[float] = []
+    settling = Settling(ChangeStamp(tmp_path / "changed", clock), 4.0)
+    store = local_store(tmp_path, sleep=waits.append)
+    store.refresh()
+
+    settling.stamp.mark()
+    clock.now += 1
+    during = store.answer(lambda _: 1, settling)
+    clock.now += 5
+    after = store.answer(lambda _: 1, settling)
+
+    assert during == after == (1, ())
+    assert waits == [pytest.approx(3)]
+
+
+def test_no_answer_while_a_long_settling_time_runs(tmp_path: Path) -> None:
+    clock = Moments()
+    settling = Settling(ChangeStamp(tmp_path / "changed", clock), 300.0)
     store = local_store(tmp_path)
     store.refresh()
 
     settling.stamp.mark()
     during = store.answer(lambda _: 1, settling)
-    clock.now += 9
+    clock.now += 297
 
     assert during is None
     assert store.answer(lambda _: 1, settling) == (1, ())

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from office_mcp.features.teams.gateway import TeamsGateway
 from office_mcp.features.teams.rail import rail_ready
 from office_mcp.shared.ax import ENHANCED_INTERFACE, AxApp, as_bool
@@ -9,6 +11,7 @@ from office_mcp.shared.waiting import Waiter
 
 ENHANCED_WAIT = 3.0
 RAIL_WAIT = 8.0
+RAIL_POLL = 0.1
 RENEWAL_GRACE = 0.3
 
 
@@ -34,7 +37,6 @@ def confirm_enhanced(app: AxApp, waiter: Waiter) -> None:
 def renew_tree(app: AxApp, waiter: Waiter) -> None:
     app.set_enhanced(False)
     confirm_enhanced(app, waiter)
-    waiter.sleep(RENEWAL_GRACE)
 
 
 def await_rail(app: AxApp, gateway: TeamsGateway, waiter: Waiter) -> Node:
@@ -48,5 +50,5 @@ def await_rail(app: AxApp, gateway: TeamsGateway, waiter: Waiter) -> Node:
             confirm_enhanced(app, waiter)
         return False
 
-    waiter.until(shown, RAIL_WAIT)
+    replace(waiter, poll=RAIL_POLL).until(shown, RAIL_WAIT)
     return latest[0]

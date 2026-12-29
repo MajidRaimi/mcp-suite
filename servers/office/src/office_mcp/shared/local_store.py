@@ -15,6 +15,7 @@ from office_mcp.shared.hxstore.index import StoreIndex
 QUIET_SECONDS = 900.0
 REFRESH_SECONDS = 10.0
 HEALTH_SECONDS = 5.0
+PATIENCE_SECONDS = 4.0
 SETTLING = "something was just changed through this server"
 NOT_READY = "Outlook's local store is still being read for the first time"
 UNEXPECTED = "Outlook's local store holds something this version does not understand"
@@ -38,7 +39,9 @@ class LocalStore:
         health: Callable[[], StoreHealth],
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
+        self._sleep = sleep
         self._index = index
         self._health = health
         self._clock = clock
@@ -59,8 +62,7 @@ class LocalStore:
         self, work: Callable[[int], T | None], settling: Settling
     ) -> tuple[T, Warnings] | None:
         try:
-            if settling.active:
-                raise LocalStoreError(SETTLING)
+            self._let_settle(settling)
             if not self._index.ready:
                 raise LocalStoreError(NOT_READY)
             health = self._current_health()
@@ -75,6 +77,13 @@ class LocalStore:
             return None
         self.problem = ""
         return None if found is None else (found, health.warnings)
+
+    def _let_settle(self, settling: Settling) -> None:
+        remaining = settling.remaining
+        if remaining > PATIENCE_SECONDS:
+            raise LocalStoreError(SETTLING)
+        if remaining:
+            self._sleep(remaining)
 
     def start(self) -> None:
         threading.Thread(target=self._keep_warm, name="outlook-store", daemon=True).start()

@@ -2,13 +2,21 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from office_mcp.features.teams.header import HEADER_PREFIX
 from office_mcp.shared.errors import ElementNotFoundError
 from office_mcp.shared.events import Shortcut
 from office_mcp.shared.node import Node
 
 
 def same_node(root: Node, node: Node) -> Node:
-    shown = root.find(lambda item: bool(item.dom_id) and item.dom_id == node.dom_id)
+    is_header = node.dom_id.startswith(HEADER_PREFIX)
+
+    def matches(item: Node) -> bool:
+        if is_header:
+            return item.dom_id.startswith(HEADER_PREFIX)
+        return bool(item.dom_id) and item.dom_id == node.dom_id
+
+    shown = root.find(matches)
     return shown if shown is not None else Node(role="")
 
 
@@ -16,6 +24,7 @@ class FakeTeamsGateway:
     def __init__(self, screens: list[Node], on_press: Callable[[Node], None] | None = None) -> None:
         self.screens = screens
         self.on_press = on_press
+        self.on_scroll: Callable[[Node], None] | None = None
         self.menus: dict[object, Node] = {}
         self.pressed: list[object] = []
         self.scrolled: list[str] = []
@@ -25,14 +34,19 @@ class FakeTeamsGateway:
         self.popups_closed = 0
         self.close_calls = 0
         self.snapshots = 0
+        self.partial_looks = 0
         self.open_state: dict[object, bool] = {}
 
     def snapshot(self) -> Node:
         self.snapshots += 1
-        return self.screens[0] if len(self.screens) == 1 else self.screens.pop(0)
+        return self._next_screen()
 
     def look(self, node: Node) -> Node:
-        return same_node(self.snapshot(), node)
+        self.partial_looks += 1
+        return same_node(self._next_screen(), node)
+
+    def _next_screen(self) -> Node:
+        return self.screens[0] if len(self.screens) == 1 else self.screens.pop(0)
 
     def show(self, *screens: Node) -> None:
         self.screens[:] = list(screens)
@@ -44,6 +58,8 @@ class FakeTeamsGateway:
 
     def scroll_into_view(self, node: Node) -> None:
         self.scrolled.append(node.dom_id)
+        if self.on_scroll is not None:
+            self.on_scroll(node)
 
     def focus(self, node: Node) -> None:
         self.focused.append(node.handle)

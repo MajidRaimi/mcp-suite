@@ -192,7 +192,7 @@ Every answer has a `source`: `outlook_store`, `outlook_window` or `teams_window`
 
 - Outlook is not running, is offline or shows an old date;
 - the file did not change for 15 minutes and Outlook cannot be confirmed to work;
-- this server changed something a moment ago (8 seconds for mail, 5 minutes for the calendar), so that you never see the state before your own change;
+- this server changed the calendar less than 5 minutes ago, so that you never see the state before your own change (after a change to mail the answer waits up to 4 seconds instead);
 - the file has a layout that this version does not know, for example after an Outlook update.
 
 `office_status` shows the reason in `local_store_problem`. The first reading takes about 10 seconds after the start and the server then needs about 450 MB of memory for a store of 200 MB. The file format is not documented by Microsoft; [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) names the projects whose published work on it made this possible.

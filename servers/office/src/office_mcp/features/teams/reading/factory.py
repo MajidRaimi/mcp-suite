@@ -7,6 +7,7 @@ from office_mcp.features.teams.driver import TeamsDriver
 from office_mcp.features.teams.messages.service import MessageService
 from office_mcp.features.teams.reading.service import TeamsReaders, TeamsReadingService
 from office_mcp.features.teams.reading.unread import UnreadKeeper
+from office_mcp.features.teams.scoped import Afterwards, at_once
 from office_mcp.features.teams.search.service import SearchReader
 from office_mcp.shared.runtime import Runtime
 
@@ -21,9 +22,12 @@ def build_teams_readers(runtime: Runtime, teams: TeamsDriver) -> TeamsReaders:
         unread=UnreadKeeper(gateway, teams.chats, waiter),
         activity=ActivityReader(gateway, waiter),
         search=SearchReader(gateway, waiter, runtime.today),
-        channels=ChannelReader(gateway, waiter, teams.zone),
+        channels=ChannelReader(gateway, waiter, teams.zone, teams.opener.loading),
     )
 
 
-def build_teams_reading(runtime: Runtime, teams: TeamsDriver) -> TeamsReadingService:
-    return TeamsReadingService(build_teams_readers(runtime, teams), teams.scope, runtime.today)
+def build_teams_reading(
+    runtime: Runtime, teams: TeamsDriver, afterwards: Afterwards = at_once
+) -> TeamsReadingService:
+    readers = build_teams_readers(runtime, teams)
+    return TeamsReadingService(readers, teams.scope, runtime.today, afterwards)

@@ -6,6 +6,9 @@ from office_mcp.features.teams.channels.models import ChannelPost, ChannelPosts,
 from office_mcp.features.teams.channels.parse import parse_channels
 from office_mcp.features.teams.channels.posts import parse_posts, posts_shown
 from office_mcp.features.teams.gateway import TeamsGateway
+from office_mcp.features.teams.loading import Compared, PaneLoading
+from office_mcp.features.teams.looks import grafted
+from office_mcp.features.teams.messages.parse import message_pane, shown_message_ids
 from office_mcp.features.teams.patience import Patience
 from office_mcp.features.teams.rail import TeamsApp
 from office_mcp.features.teams.reading.view import ReadScope
@@ -17,6 +20,16 @@ from office_mcp.shared.waiting import Waiter
 TITLE_SEPARATOR = " | "
 TITLED_PARTS = 3
 MAX_CANDIDATES = 8
+POSTS_QUIET = {
+    Compared.UNKNOWN: 1.1,
+    Compared.LESS_THAN_BEFORE: 2.0,
+    Compared.ALL_SEEN_BEFORE: 0.5,
+}
+NOTHING: frozenset[str] = frozenset()
+
+
+def posts_quiet(_pane: Node, compared: Compared) -> float:
+    return POSTS_QUIET[compared]
 
 
 def name_matches(wanted: str, name: str, exact: bool) -> bool:
@@ -94,8 +107,11 @@ def posts_before(posts: list[ChannelPost], before: str) -> list[ChannelPost]:
 
 
 class ChannelReader:
-    def __init__(self, gateway: TeamsGateway, waiter: Waiter, zone: tzinfo) -> None:
+    def __init__(
+        self, gateway: TeamsGateway, waiter: Waiter, zone: tzinfo, loading: PaneLoading
+    ) -> None:
         self._gateway = gateway
+        self._loading = loading
         self._waiter = waiter
         self._zone = zone
         self._patience = Patience(gateway, waiter)
@@ -141,7 +157,7 @@ class ChannelReader:
                 ),
                 root,
             )
-        return self._settled(root)
+        return self._filled(root, row)
 
     def _press(self, root: Node, row: ChannelRow) -> None:
         if shows_channel(root, row):
@@ -152,6 +168,19 @@ class ChannelReader:
             if entry.channel.channel_id == row.channel.channel_id
         )
         self._gateway.press(next(listed, row).node)
+
+    def _filled(self, root: Node, row: ChannelRow) -> Node:
+        pane = message_pane(root)
+        first = frozenset(shown_message_ids(root))
+        if pane is None or not first:
+            return self._settled(root)
+        filled = self._loading.filled(row.channel.channel_id, pane, NOTHING, posts_quiet)
+        if first.isdisjoint(shown_message_ids(filled)):
+            raise UiTimeoutError(
+                f"Teams left the channel {row.channel.channel!r} while its posts were loading, so "
+                "nothing was read from it"
+            )
+        return grafted(root, pane, filled)
 
     def _settled(self, root: Node) -> Node:
         latest = [root]
