@@ -4,10 +4,11 @@ import os
 from pathlib import Path
 
 import pytest
-from fakes.store import Obj, StoreBuilder
+from fakes.store import Obj, StoreBuilder, entry
 
 from office_mcp.shared.errors import LocalStoreError
 from office_mcp.shared.hxstore.blocks import StoreFile, lz4_inflater
+from office_mcp.shared.hxstore.directory import listed_offsets
 from office_mcp.shared.hxstore.index import StoreIndex
 from office_mcp.shared.hxstore.objects import HxObject, objects
 from office_mcp.shared.hxstore.tables import Table, object_key
@@ -101,19 +102,42 @@ def test_directory_lists_the_current_blocks(
     assert directory.offsets == kept
 
 
-def test_block_missing_from_two_newer_directories_is_forgotten(builder: StoreBuilder) -> None:
+def test_a_block_that_the_first_directory_does_not_list_is_left_out(builder: StoreBuilder) -> None:
     builder.add(note(7, "kept"))
     builder.add(note(8, "deleted"), listed=False)
     index, table = notes_index(builder.save())
+
     index.refresh()
-    seen = [table.get(8)]
-    for _ in range(2):
+
+    assert (table.get(7), table.get(8)) == ("kept", None)
+
+
+def test_a_block_taken_out_of_the_directory_is_forgotten_at_once(builder: StoreBuilder) -> None:
+    offset = builder.add(note(8, "deleted later"))
+    index, table = notes_index(builder.save())
+    index.refresh()
+    before = table.get(8)
+
+    builder.unlisted.add(offset)
+    rewrite(builder)
+    index.refresh()
+
+    assert (before, table.get(8)) == ("deleted later", None)
+
+
+def test_a_new_block_that_never_gets_listed_is_forgotten(builder: StoreBuilder) -> None:
+    builder.add(note(7, "kept"))
+    index, table = notes_index(builder.save())
+    index.refresh()
+
+    builder.add(note(8, "never listed"), listed=False)
+    seen: list[str | None] = []
+    for _ in range(3):
         rewrite(builder)
         index.refresh()
         seen.append(table.get(8))
 
-    assert seen == ["deleted", "deleted", None]
-    assert table.get(7) == "kept"
+    assert seen == ["never listed", "never listed", None]
 
 
 def test_new_block_counts_before_the_directory_lists_it(builder: StoreBuilder) -> None:
@@ -133,19 +157,44 @@ def test_new_block_counts_before_the_directory_lists_it(builder: StoreBuilder) -
     assert (early, table.get(7)) == ("after", "after")
 
 
-def test_torn_directory_keeps_every_block(builder: StoreBuilder) -> None:
-    builder.add(note(7, "kept"))
-    builder.add(note(8, "unlisted"), listed=False)
-    path = builder.save()
+def tear_directory(path: Path) -> None:
     raw = bytearray(path.read_bytes())
     raw[0x68] = 77
     path.write_bytes(bytes(raw))
+
+
+def test_without_a_readable_directory_nothing_is_answered(builder: StoreBuilder) -> None:
+    builder.add(note(7, "kept"))
+    path = builder.save()
+    tear_directory(path)
     index, table = notes_index(path)
 
+    with pytest.raises(LocalStoreError, match="could not be read just now"):
+        index.refresh()
+    assert not index.ready
+
+    rewrite(builder)
     index.refresh()
 
-    assert StoreFile(path, lz4_inflater()).directory() is None
-    assert (table.get(7), table.get(8)) == ("kept", "unlisted")
+    assert index.ready
+    assert table.get(7) == "kept"
+
+
+def test_a_directory_torn_for_a_moment_is_bridged_but_not_for_long(builder: StoreBuilder) -> None:
+    builder.add(note(7, "kept"))
+    index, table = notes_index(builder.save())
+    index.refresh()
+
+    def torn_refresh() -> None:
+        rewrite(builder)
+        tear_directory(builder.path)
+        index.refresh()
+
+    torn_refresh()
+    assert table.get(7) == "kept"
+    with pytest.raises(LocalStoreError):
+        for _ in range(10):
+            torn_refresh()
 
 
 def test_damaged_block_is_left_out_and_read_when_it_is_whole(builder: StoreBuilder) -> None:
@@ -183,3 +232,19 @@ def test_missing_and_foreign_files_are_reported(tmp_path: Path) -> None:
         index, _ = notes_index(path)
         with pytest.raises(LocalStoreError):
             index.refresh()
+
+
+@pytest.mark.parametrize(
+    ("entries", "count", "expected"),
+    [
+        (b"", 0, []),
+        (entry(1024, False) + entry(2048, True), 2, [1024, 2048]),
+        (entry(1024, False), 2, None),
+        (entry(1024, True)[:-4], 1, None),
+        (b"\x01\0\0\0\x63\0\0\0" + bytes(12), 1, None),
+    ],
+)
+def test_directory_entries_have_short_and_long_keys(
+    entries: bytes, count: int, expected: list[int] | None
+) -> None:
+    assert listed_offsets(entries, count) == expected

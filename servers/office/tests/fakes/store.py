@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import struct
 import zlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from importlib import import_module
@@ -142,10 +142,14 @@ class StoreBuilder:
         return self.path
 
 
-def bucket(offsets: Iterable[int], slot: int) -> bytes:
-    entries = b"".join(ENTRY.pack(offset // ENTRY_UNIT, 8, 1, 1) for offset in offsets)
+def entry(offset: int, long_key: bool) -> bytes:
+    key = bytes(16 if long_key else 8)
+    return ENTRY.pack(offset // ENTRY_UNIT, len(key), 1) + key
+
+
+def bucket(offsets: Sequence[int], slot: int) -> bytes:
+    entries = b"".join(entry(offset, long_key=at == 1) for at, offset in enumerate(offsets))
     used = BUCKET_HEAD.size + len(entries)
     size = -(-used // BUCKET_BYTES) * BUCKET_BYTES
-    count = len(entries) // ENTRY.size
-    head = BUCKET_HEAD.pack(b"\0" * 8, BUCKET_MAGIC, slot, size, used, count)
+    head = BUCKET_HEAD.pack(b"\0" * 8, BUCKET_MAGIC, slot, size, used, len(offsets))
     return (head + entries).ljust(size, b"\0")

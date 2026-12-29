@@ -15,10 +15,12 @@ from office_mcp.shared.hxstore.tables import Place, Table
 
 ROUNDS = 3
 TURNS_TO_LIST = 2
+MAX_MISSED = 5
 NANOSECONDS = 1_000_000_000
 MAX_DAMAGED_SHARE = 0.02
 MIN_DAMAGED = 20
 UNKNOWN_LAYOUT = "Outlook's local store has a layout that this server does not know"
+NOT_LISTED = "the list of current entries in Outlook's local store could not be read just now"
 TOO_DAMAGED = "too much of Outlook's local store could not be read just now"
 
 
@@ -44,22 +46,36 @@ class Held:
 class Listed:
     def __init__(self) -> None:
         self._version: int | None = None
+        self._missed = 0
         self._turn = 0
-        self._unlisted: dict[BlockRef, int] = {}
+        self._new: dict[BlockRef, int] = {}
+        self._gone: set[BlockRef] = set()
+        self._listed: set[BlockRef] = set()
+
+    @property
+    def known(self) -> bool:
+        return self._version is not None and self._missed <= MAX_MISSED
 
     def current(self, refs: set[BlockRef], directory: Directory | None) -> set[BlockRef]:
-        if directory is not None:
-            if directory.version != self._version:
-                self._version = directory.version
-                self._turn += 1
-            self._unlisted = {
-                ref: self._unlisted.get(ref, self._turn)
-                for ref in refs
-                if ref.offset not in directory.offsets
-            }
-        return refs - {
-            ref for ref, turn in self._unlisted.items() if self._turn - turn >= TURNS_TO_LIST
-        }
+        if directory is None:
+            self._missed += 1
+        else:
+            self._missed = 0
+            self._read(refs, directory)
+        return refs - self._gone
+
+    def _read(self, refs: set[BlockRef], directory: Directory) -> None:
+        first = self._version is None
+        if directory.version != self._version:
+            self._version = directory.version
+            self._turn += 1
+        listed = {ref for ref in refs if ref.offset in directory.offsets}
+        waiting = refs - listed
+        known = waiting if first else waiting & (self._gone | self._listed)
+        self._new = {ref: self._new.get(ref, self._turn) for ref in waiting - known}
+        overdue = {ref for ref, turn in self._new.items() if self._turn - turn >= TURNS_TO_LIST}
+        self._gone = known | overdue
+        self._listed = listed
 
 
 class StoreIndex:
@@ -75,7 +91,7 @@ class StoreIndex:
 
     @property
     def ready(self) -> bool:
-        return self._stamp is not None and not self._unknown
+        return self._stamp is not None and self._listed.known and not self._unknown
 
     @property
     def written_at(self) -> datetime | None:
@@ -102,11 +118,13 @@ class StoreIndex:
             raise LocalStoreError(UNKNOWN_LAYOUT)
         for _ in range(ROUNDS):
             stamp = self._blocks.stamp()
-            if stamp == self._stamp:
+            if stamp == self._stamp and self._listed.known:
                 return
             refs = self._blocks.refs()
             self._take(self._listed.current(refs, self._blocks.directory()))
             self._stamp = stamp
+        if not self._listed.known:
+            raise LocalStoreError(NOT_LISTED)
 
     def _take(self, refs: set[BlockRef]) -> None:
         added = [ref for ref in refs if ref not in self._held]
