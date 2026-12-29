@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
@@ -64,6 +64,7 @@ class LocalCalendar:
         self._notes = notes
         self._settling = settling
         self._zone = zone
+        self._series: tuple[int, dict[str, list[StoredEvent]]] | None = None
         self._opened: tuple[int, tuple[Known, ...]] | None = None
 
     def changed(self) -> None:
@@ -96,13 +97,18 @@ class LocalCalendar:
         wanted = series_uid(invite)
         if not wanted:
             return ""
-        starts = [
-            event
-            for event in self._own_events()
-            if event.is_shown and series_uid(event.uid) == wanted
-        ]
-        chosen = chosen_occurrence(starts, invite, received)
+        chosen = chosen_occurrence(self._occurrences().get(wanted, []), invite, received)
         return self._when(chosen) if chosen is not None else ""
+
+    def _occurrences(self) -> dict[str, list[StoredEvent]]:
+        revision = self._store.revision
+        if self._series is None or self._series[0] != revision:
+            series: dict[str, list[StoredEvent]] = defaultdict(list)
+            for event in self._own_events():
+                if event.is_shown:
+                    series[series_uid(event.uid)].append(event)
+            self._series = (revision, dict(series))
+        return self._series[1]
 
     def _when(self, stored: StoredEvent) -> str:
         event = calendar_event(stored, self._zone)

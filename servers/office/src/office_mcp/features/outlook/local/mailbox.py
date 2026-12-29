@@ -62,6 +62,17 @@ class MailRow:
     place: MailList
 
 
+@dataclass(frozen=True, slots=True)
+class BuiltMessage:
+    detail: Detail
+    header: Header | None
+    place: MailList
+    row: MailRow
+
+
+BuiltMessages = dict[int, BuiltMessage]
+
+
 class Mailbox:
     def __init__(
         self,
@@ -70,7 +81,9 @@ class Mailbox:
         today: date,
         zone: tzinfo,
         invitation: Describe | None = None,
+        built: BuiltMessages | None = None,
     ) -> None:
+        self._built: BuiltMessages = built if built is not None else {}
         self._tables = tables
         self._today = today
         self._zone = zone
@@ -159,7 +172,21 @@ class Mailbox:
         return self._row_of.get((detail.conversation, detail.folder))
 
     def message_row(self, detail: Detail, place: MailList) -> MailRow | None:
-        header = self._headers_of.get(detail.message) or header_from(detail, place)
+        found = self._headers_of.get(detail.message)
+        built = self._built.get(detail.message)
+        if (
+            built is not None
+            and built.detail is detail
+            and built.header is found
+            and built.place == place
+        ):
+            return built.row
+        row = self._message_row(detail, found or header_from(detail, place), place)
+        if row is not None:
+            self._built[detail.message] = BuiltMessage(detail, found, place, row)
+        return row
+
+    def _message_row(self, detail: Detail, header: Header, place: MailList) -> MailRow | None:
         if header.received is None:
             return None
         shown_at = header.received.astimezone(self._zone)
@@ -255,9 +282,12 @@ class Mailbox:
             None,
         )
 
-    def _in_inbox(self, header: Header) -> bool:
+    def _folder_type(self, header: Header) -> int | None:
         folder = self.tree.folders.get(header.folder)
-        return folder is not None and folder.type == FolderType.INBOX
+        return folder.type if folder is not None else None
+
+    def _in_inbox(self, header: Header) -> bool:
+        return self._folder_type(header) == FolderType.INBOX
 
     def _place_of(self, header: Header) -> MailList | None:
         folder = self.tree.folders.get(header.folder)
@@ -329,8 +359,15 @@ class Mailbox:
 
     def _message_count(self, header: Header) -> int:
         detail = self._tables.details.get(header.message)
-        count = self._tables.conversations.get(detail.conversation) if detail is not None else None
-        return count or 1
+        if detail is None:
+            return 1
+        count = self._tables.conversations.get(detail.conversation) or 1
+        if self._folder_type(header) != FolderType.DELETED:
+            return count
+        here = sum(
+            other.folder == header.folder for other in self._conversations[detail.conversation]
+        )
+        return max(count, here)
 
     def _meeting(self, header: Header) -> str:
         detail = self._tables.details.get(header.message)
@@ -403,8 +440,12 @@ def header_flags(header: Header, alone: bool) -> tuple[str, ...]:
 
 
 def open_mailbox(
-    tables: MailTables, today: date, zone: tzinfo, invitation: Describe | None = None
+    tables: MailTables,
+    today: date,
+    zone: tzinfo,
+    invitation: Describe | None = None,
+    built: BuiltMessages | None = None,
 ) -> Mailbox | None:
     used = Counter(header.folder for header in tables.headers.records())
     tree = folder_tree(tables.folders.records(), used)
-    return Mailbox(tables, tree, today, zone, invitation) if tree is not None else None
+    return Mailbox(tables, tree, today, zone, invitation, built) if tree is not None else None

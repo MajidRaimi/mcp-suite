@@ -52,6 +52,10 @@ class LocalStore:
         self._followers: list[Callable[[], None]] = []
         self.problem = ""
 
+    @property
+    def revision(self) -> int:
+        return self._index.revision
+
     def prepare(self, task: Callable[[int], None]) -> None:
         self._prepared.append(task)
 

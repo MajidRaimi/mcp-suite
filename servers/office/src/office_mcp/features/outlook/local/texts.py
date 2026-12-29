@@ -22,6 +22,7 @@ class BodyTexts:
         self._tables = tables
         self._bodies = bodies
         self._texts: dict[int, KnownText] = {}
+        self._absent: dict[int, Place] = {}
         self._complete = threading.Event()
 
     @property
@@ -33,19 +34,24 @@ class BodyTexts:
         return known.words if known is not None else ""
 
     def update(self) -> None:
+        self._absent = {}
+        self.catch_up()
+        self._complete.set()
+
+    def catch_up(self) -> None:
         with self._index.current():
             places = self._tables.bodies.places()
         for message, place in places.items():
             known = self._texts.get(message)
-            if known is None or known.place != place:
+            if (known is None or known.place != place) and self._absent.get(message) != place:
                 self._read(message, place)
         for message in set(self._texts) - places.keys():
             self._texts.pop(message, None)
-        self._complete.set()
 
     def _read(self, message: int, place: Place) -> None:
         html = self._bodies.html(message)
         if html is None:
             self._texts.pop(message, None)
+            self._absent[message] = place
         else:
             self._texts[message] = KnownText(place, content_words(html))

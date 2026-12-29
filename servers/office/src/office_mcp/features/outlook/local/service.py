@@ -10,6 +10,7 @@ from office_mcp.features.outlook.listing import has_twins, same_place
 from office_mcp.features.outlook.local.layout import FolderType, MailTables, StoredFolder
 from office_mcp.features.outlook.local.letters import Letters
 from office_mcp.features.outlook.local.mailbox import (
+    BuiltMessages,
     Describe,
     Mailbox,
     MailList,
@@ -103,6 +104,7 @@ class LocalMail:
         self._zone = zone
         self._invitation = invitation
         self._handed_out = HandedOut()
+        self._built: tuple[date, BuiltMessages] | None = None
         self._opened: tuple[int, date, Mailbox] | None = None
 
     def prepare(self, revision: int) -> None:
@@ -147,7 +149,7 @@ class LocalMail:
             if mailbox is None or not folders:
                 return None
             self._letters.index(revision)
-            self._texts.update()
+            self._texts.catch_up()
             search = MailSearch(
                 mailbox, self._letters.people, self._letters.files, self._texts.of, self._zone
             )
@@ -236,7 +238,10 @@ class LocalMail:
         today = self._today()
         if self._opened is not None and self._opened[:2] == (revision, today):
             return self._opened[2]
-        mailbox = open_mailbox(self._tables, today, self._zone, self._invitation)
+        if self._built is None or self._built[0] != today:
+            self._built = (today, {})
+        built = self._built[1]
+        mailbox = open_mailbox(self._tables, today, self._zone, self._invitation, built)
         self._opened = (revision, today, mailbox) if mailbox is not None else None
         return mailbox
 
