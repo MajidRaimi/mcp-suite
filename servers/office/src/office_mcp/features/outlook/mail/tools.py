@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from office_mcp.features.outlook.actions.reaction_tools import ReactionTools
+from office_mcp.features.outlook.local.service import SearchRequest
 from office_mcp.features.outlook.mail import descriptions as text
 from office_mcp.features.outlook.mail.filters import SearchFilters, filter_day
 from office_mcp.features.outlook.mail.listing_filters import FilterName, with_filter
@@ -20,9 +21,10 @@ from office_mcp.features.outlook.mail.records import (
     page_record,
 )
 from office_mcp.features.outlook.mail.search import SearchArea
-from office_mcp.features.outlook.mail.service import MailService
+from office_mcp.features.outlook.mail.service import Local, MailService
+from office_mcp.features.outlook.models import Source
 from office_mcp.features.outlook.people.contact_tools import ContactTools
-from office_mcp.features.outlook.service import Listing, ListRequest, MailView
+from office_mcp.features.outlook.service import Listing, ListRequest, MailView, PanePage
 from office_mcp.shared.owner import Owner
 from office_mcp.shared.registry import (
     Effect,
@@ -37,6 +39,11 @@ Day = Annotated[str | None, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
 PeopleSource = Literal["suggestions", "contacts"]
 NAME_OR_MESSAGE = "pass name for one attachment or message for the whole mail, not both"
 QUEUE_SECONDS = 5.0
+SEARCHED_HERE = (
+    "subject, people, text and attachment names of the mail that Outlook keeps on this Mac; "
+    "full=true asks Outlook's own search, which also looks inside attached files"
+)
+SEARCHED_BY_OUTLOOK = "Outlook's own search"
 ViewName = Literal["current", "focused", "other", "both"]
 ScopeName = Literal["folder", "subfolders", "mailbox", "all"]
 Ref = Annotated[str, Field(min_length=1, max_length=512)]
@@ -110,13 +117,18 @@ class MailTools:
     ) -> Record:
         asked = ListRequest(folder, unread_only, days, limit, offset, load_more, MailView(view))
         request = with_filter(asked, filter, category)
+        head = {"filter": filter, "category": category}
+        if not refresh:
+            kept = self._local(lambda mail: mail.local_listing(request))
+            if kept is not None:
+                return {**head, **local_page(listed(kept[0]), kept[1])}
 
         def work(mail: MailService, deadline: Deadline) -> Page:
             if refresh:
                 mail.refresh(folder)
             return listed(mail.listing(request, deadline))
 
-        return {"filter": filter, "category": category, **self._page(work)}
+        return {**head, **self._page(work)}
 
     def outlook_read(
         self,
@@ -129,6 +141,12 @@ class MailTools:
         body_offset: Annotated[int, Field(ge=0)] = 0,
         details: bool = False,
     ) -> Record:
+        page = PanePage(max_body, max_messages, body_offset, message)
+        if keep_unread and not details:
+            kept = self._local(lambda mail: mail.local_read(ref, folder, page))
+            if kept is not None:
+                return email_record(*kept)
+
         def work(mail: MailService, _deadline: Deadline) -> Record:
             if mail.is_draft(ref, folder):
                 return draft_record(mail.read_draft(ref, folder), mail.warnings())
@@ -155,11 +173,12 @@ class MailTools:
         has_attachments: bool | None = None,
         unread: bool | None = None,
         flagged: bool | None = None,
+        full: bool = False,
     ) -> Record:
         applied: dict[str, str] = {}
 
-        def work(mail: MailService, deadline: Deadline) -> Page:
-            filters = SearchFilters(
+        def asked() -> SearchFilters:
+            return SearchFilters(
                 sender,
                 recipient,
                 subject,
@@ -169,14 +188,30 @@ class MailTools:
                 unread,
                 flagged,
             )
+
+        if not full and not load_more:
+            kept = self._local(
+                lambda mail: mail.local_search(
+                    SearchRequest(query, SearchArea(scope), folder, limit, offset, asked())
+                )
+            )
+            if kept is not None:
+                found, warnings = kept
+                page = Page(tuple(row.to_record() for row in found.results), offset, found.more)
+                head = {"query": query, "scope": scope, "applied": dict(found.applied)}
+                return {**head, **local_page(page, warnings), "searched": SEARCHED_HERE}
+
+        def work(mail: MailService, deadline: Deadline) -> Page:
+            filters = asked()
             applied.update((name, how.value) for name, how in filters.applied().items())
             found = mail.search(
                 query, SearchArea(scope), folder, limit, load_more, deadline, offset, filters
             )
             return listed(Listing(found.results, found.offset, found.more))
 
-        page = self._page(work)
-        return {"query": query, "scope": scope, "applied": applied, **page}
+        shown = self._page(work)
+        head = {"query": query, "scope": scope, "applied": applied}
+        return {**head, **shown, "searched": SEARCHED_BY_OUTLOOK}
 
     def outlook_people(
         self,
@@ -201,6 +236,12 @@ class MailTools:
         offset: Offset = 0,
     ) -> Record:
         end = offset + limit
+        kept = self._local(
+            lambda mail: mail.local_needs_reply(days, folder, MailView(view), end + 1)
+        )
+        if kept is not None:
+            records = [item.to_record() for item in kept[0]]
+            return local_page(cut(records, offset, end), kept[1])
         return self._page(
             lambda mail, deadline: cut(
                 [
@@ -220,6 +261,10 @@ class MailTools:
         offset: Offset = 0,
     ) -> Record:
         end = offset + limit
+        kept = self._local(lambda mail: mail.local_follow_ups(min_days, max_days, end + 1))
+        if kept is not None:
+            records = [item.to_record() for item in kept[0]]
+            return local_page(cut(records, offset, end), kept[1])
         return self._page(
             lambda mail, deadline: cut(
                 [
@@ -266,6 +311,9 @@ class MailTools:
             effect=effect,
         )
 
+    def _local[T](self, ask: Callable[[MailService], Local[T]]) -> Local[T]:
+        return self._runner.unlocked(lambda: ask(self._mail.get()))
+
     def _read(self, work: Callable[[MailService, Deadline], Record]) -> Record:
         asked = self._clock()
 
@@ -283,9 +331,13 @@ class MailTools:
     def _page(self, work: Callable[[MailService, Deadline], Page]) -> Record:
         def run(mail: MailService, deadline: Deadline) -> Record:
             page = work(mail, deadline)
-            return page_record(page, mail.warnings())
+            return {**page_record(page, mail.warnings()), "source": Source.WINDOW.value}
 
         return self._read(run)
+
+
+def local_page(page: Page, warnings: Sequence[str]) -> Record:
+    return {**page_record(page, warnings), "source": Source.STORE.value}
 
 
 def queued_note(waited: float) -> str:

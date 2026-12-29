@@ -25,9 +25,15 @@ class KeptWeek:
 
 
 class RecentWeeks:
-    def __init__(self, clock: Callable[[], float], lifetime: float = LIFETIME_SECONDS) -> None:
+    def __init__(
+        self,
+        clock: Callable[[], float],
+        lifetime: float = LIFETIME_SECONDS,
+        on_clear: Callable[[], None] = lambda: None,
+    ) -> None:
         self._clock = clock
         self._lifetime = lifetime
+        self._on_clear = on_clear
         self._weeks: tuple[KeptWeek, ...] = ()
         self._lock = threading.Lock()
 
@@ -40,6 +46,7 @@ class RecentWeeks:
     def clear(self) -> None:
         with self._lock:
             self._weeks = ()
+        self._on_clear()
 
     def answer(self, query: EventQuery) -> EventListing | None:
         with self._lock:

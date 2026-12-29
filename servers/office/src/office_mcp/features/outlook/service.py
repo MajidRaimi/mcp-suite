@@ -16,6 +16,7 @@ from office_mcp.features.outlook.listing import (
     listed_member,
     parse_folders,
     parse_summary,
+    same_place,
     shared_key,
 )
 from office_mcp.features.outlook.matching import (
@@ -40,7 +41,6 @@ from office_mcp.features.outlook.rows import (
     is_key,
     older_than,
     past_twins,
-    same_place,
 )
 from office_mcp.features.outlook.sorting import FILTER_STUCK, ListFilter, ListFilters
 from office_mcp.features.outlook.thread import top_text
@@ -373,14 +373,7 @@ class OutlookService:
         return enough
 
     def _wanted(self, summary: Summary, request: ListRequest) -> bool:
-        if request.unread_only and not summary.unread:
-            return False
-        if request.keep is not None and not request.keep(summary):
-            return False
-        if request.days is None:
-            return True
-        since = (self._today() - timedelta(days=request.days)).isoformat()
-        return summary.date is not None and summary.date >= since
+        return is_wanted(summary, request, self._today())
 
     def read(
         self,
@@ -705,6 +698,17 @@ class OutlookService:
         return sent_fits(email.sent, summary, self._today())
 
 
+def is_wanted(summary: Summary, request: ListRequest, today: date) -> bool:
+    if request.unread_only and not summary.unread:
+        return False
+    if request.keep is not None and not request.keep(summary):
+        return False
+    if request.days is None:
+        return True
+    since = (today - timedelta(days=request.days)).isoformat()
+    return summary.date is not None and summary.date >= since
+
+
 def same_header(shown: Summary, listed: Summary) -> bool:
     return shown.key == listed.key or expanded_header_of(shown, listed)
 
@@ -720,7 +724,11 @@ def newer_notes(shown: Shown) -> tuple[str, ...]:
         return (NEWEST_SHOWN,)
     if not shown.newer:
         return ()
-    return (f"newer messages in this conversation: {shown.newer}",)
+    return (newer_messages_note(shown.newer),)
+
+
+def newer_messages_note(count: int) -> str:
+    return f"newer messages in this conversation: {count}"
 
 
 def may_be_a_twin(email: Email, summary: Summary, before: PaneIdentity | None) -> bool:

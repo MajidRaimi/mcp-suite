@@ -7,6 +7,7 @@ from office_mcp.features.outlook.actions.reactions import AxReactionPicker, Reac
 from office_mcp.features.outlook.driver import OutlookDriver
 from office_mcp.features.outlook.gateway import OutlookGateway
 from office_mcp.features.outlook.keyboard import MailWindowMenus
+from office_mcp.features.outlook.local.service import LocalMail
 from office_mcp.features.outlook.mail.attachments import AttachmentService
 from office_mcp.features.outlook.mail.downloads import PathDownloadsWatcher
 from office_mcp.features.outlook.mail.message_files import MessageSaver
@@ -64,7 +65,9 @@ def build_messages(
     )
 
 
-def build_mail(runtime: Runtime, outlook: OutlookDriver) -> MailService:
+def build_mail(
+    runtime: Runtime, outlook: OutlookDriver, local: LocalMail | None = None
+) -> MailService:
     gateway = outlook.gateway
     waiter = outlook.waiter
     window = main_window(gateway)
@@ -104,4 +107,5 @@ def build_mail(runtime: Runtime, outlook: OutlookDriver) -> MailService:
             runtime.recipients,
             waiter,
         ),
+        local,
     )

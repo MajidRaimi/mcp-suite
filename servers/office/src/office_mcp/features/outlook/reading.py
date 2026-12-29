@@ -73,6 +73,17 @@ def parse_email(
         lead=body[:LEAD_CHARS],
         body_length=len(body),
     )
+    return paged_email(email, body, max_body, max_messages, body_offset, message)
+
+
+def paged_email(
+    email: Email,
+    body: str,
+    max_body: int = DEFAULT_MAX_BODY,
+    max_messages: int = DEFAULT_MAX_MESSAGES,
+    body_offset: int = 0,
+    message: int | None = None,
+) -> Email:
     wanted = max_messages if message is None else message
     thread = thread_messages(email, body, wanted + 1)
     if message is None:

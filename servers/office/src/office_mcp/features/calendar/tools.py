@@ -4,7 +4,8 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from office_mcp.features.calendar import descriptions
-from office_mcp.features.calendar.paging import checked_offset, events_record
+from office_mcp.features.calendar.local.service import LocalCalendar
+from office_mcp.features.calendar.paging import STORE, TEAMS, checked_offset, events_record
 from office_mcp.features.calendar.rsvp import rsvp_request
 from office_mcp.features.calendar.service import CalendarService
 from office_mcp.shared.drafts import Channel
@@ -30,7 +31,9 @@ class CalendarTools:
         calendar: Lazy[CalendarService],
         owner: Owner,
         rules_text: Callable[[Channel], str] | None = None,
+        local: Callable[[], LocalCalendar | None] = lambda: None,
     ) -> None:
+        self._local = local
         self._runner = runner
         self._calendar = calendar
         self._owner = owner
@@ -76,10 +79,14 @@ class CalendarTools:
         refresh: bool = False,
     ) -> Record:
         def recall() -> Record | None:
-            calendar = self._calendar.get()
+            calendar, local = self._calendar.get(), self._local()
             query = calendar.query(start, days, include_canceled, limit)
-            kept = calendar.recent(query)
-            return None if kept is None else events_record(kept, checked_offset(offset, "offset"))
+            first = checked_offset(offset, "offset")
+            kept = local.listing(query) if local is not None else None
+            if kept is not None:
+                return events_record(kept, first, STORE)
+            recent = calendar.recent(query)
+            return None if recent is None else events_record(recent, first)
 
         def work(deadline: Deadline) -> Record:
             calendar = self._calendar.get()
@@ -91,15 +98,29 @@ class CalendarTools:
         return self._runner.read(work) if kept is None else kept
 
     def calendar_event(
-        self, event: str, notes_offset: int = 0, attendees_offset: int = 0
+        self,
+        event: str,
+        notes_offset: int = 0,
+        attendees_offset: int = 0,
+        full: bool = False,
     ) -> Record:
+        def recall() -> Record | None:
+            local = self._local()
+            details = local.event(event) if local is not None else None
+            if details is None:
+                return None
+            notes_from = checked_offset(notes_offset, "notes_offset")
+            people_from = checked_offset(attendees_offset, "attendees_offset")
+            return {**details.to_record(notes_from, people_from), "source": STORE}
+
         def work(deadline: Deadline) -> Record:
             notes_from = checked_offset(notes_offset, "notes_offset")
             people_from = checked_offset(attendees_offset, "attendees_offset")
             details = self._calendar.get().event(event, deadline)
-            return details.to_record(notes_from, people_from)
+            return {**details.to_record(notes_from, people_from), "source": TEAMS}
 
-        return self._runner.read(work)
+        kept = None if full else self._runner.unlocked(recall)
+        return self._runner.read(work) if kept is None else kept
 
     def calendar_respond(
         self,

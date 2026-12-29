@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import date
 from typing import Any
 
 from office_mcp.features.outlook.actions.reactions import ReactionService
 from office_mcp.features.outlook.conversation import LatestMessage
+from office_mcp.features.outlook.local.service import LocalMail, SearchRequest
 from office_mcp.features.outlook.mail.attachments import (
     AttachmentService,
     SavedAttachment,
@@ -35,8 +36,11 @@ from office_mcp.features.outlook.service import (
     PanePage,
 )
 from office_mcp.shared.errors import ToolDisabledError
+from office_mcp.shared.local_store import Warnings
 from office_mcp.shared.runner import Deadline
 from office_mcp.shared.text import normalize
+
+type Local[T] = tuple[T, Warnings] | None
 
 INBOX = "Inbox"
 SENT_FOLDERS = ("Sent Items", "Sent")
@@ -75,7 +79,9 @@ class MailService:
         messages: MessageSaver | None = None,
         contacts: ContactService | None = None,
         reactions: ReactionService | None = None,
+        local: LocalMail | None = None,
     ) -> None:
+        self._local = local
         self._refresher = refresher
         self._core = core
         self._search = search
@@ -99,6 +105,35 @@ class MailService:
 
     def listing(self, request: ListRequest, deadline: Deadline | None = None) -> Listing:
         return self._core.listing(request, deadline)
+
+    def local_listing(self, request: ListRequest) -> Local[Listing]:
+        return None if self._local is None else self._local.listing(request)
+
+    def local_read(self, ref: str, folder: str | None, page: PanePage) -> Local[Email]:
+        found = None if self._local is None else self._local.read(ref, folder, page)
+        if found is not None:
+            self._people.remember(participants(found[0]))
+        return found
+
+    def local_search(self, request: SearchRequest) -> Local[SearchResult]:
+        return None if self._local is None else self._local.search(request)
+
+    def local_needs_reply(
+        self, days: int, folder: str, view: MailView, limit: int
+    ) -> Local[list[NeedsReply]]:
+        found = self.local_listing(ListRequest(folder, days=days, view=view))
+        if found is None:
+            return None
+        listing, warnings = found
+        return self._waiting(listing.summaries, days, limit), warnings
+
+    def local_follow_ups(self, min_days: int, max_days: int, limit: int) -> Local[list[FollowUp]]:
+        sent = self.local_listing(ListRequest(SENT_FOLDERS[0], days=max_days))
+        inbox = self.local_listing(ListRequest(INBOX, days=max_days, view=MailView.BOTH))
+        if sent is None or inbox is None:
+            return None
+        found = self._unanswered(sent[0].summaries, inbox[0].summaries, min_days, max_days, limit)
+        return found, inbox[1]
 
     def refresh(self, folder: str | None) -> None:
         if self._refresher is None:
@@ -170,6 +205,9 @@ class MailService:
         deadline: Deadline | None = None,
     ) -> list[NeedsReply]:
         summaries = self._core.conversations(folder, False, days, 0, 0, view, deadline)
+        return self._waiting(summaries, days, limit)
+
+    def _waiting(self, summaries: Sequence[Summary], days: int, limit: int) -> list[NeedsReply]:
         found = mail_needs_reply(summaries, self._owner_email(), self._today(), days)
         return found[: max(limit, 0)]
 
@@ -181,6 +219,16 @@ class MailService:
             sent_folder, False, max_days, 0, 0, MailView.CURRENT, deadline
         )
         inbox = self._core.conversations(INBOX, False, max_days, 0, 0, MailView.BOTH, deadline)
+        return self._unanswered(sent, inbox, min_days, max_days, limit)
+
+    def _unanswered(
+        self,
+        sent: Sequence[Summary],
+        inbox: Sequence[Summary],
+        min_days: int,
+        max_days: int,
+        limit: int,
+    ) -> list[FollowUp]:
         found = follow_ups(sent, inbox, self._owner_email(), self._today(), min_days, max_days)
         return found[: max(limit, 0)]
 

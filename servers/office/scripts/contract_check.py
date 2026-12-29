@@ -198,7 +198,8 @@ def settings_table() -> list[Expectation]:
             "action_timeout: float, idle_seconds: float, lock_file: Path, lock_timeout: float, "
             "stale_after: float, download_dir: Path | None, teams_max_members: int, "
             "owner_email: str | None, default_sensitivity: tuple[str, ...] = (), "
-            "upload_dir: Path | None = None) -> None",
+            "upload_dir: Path | None = None, "
+            "local_store: Path | None = None) -> None",
         ),
     ]
 
@@ -562,7 +563,8 @@ def waiting_table() -> list[Expectation]:
             "3.8",
             f"{runner}:Runner.__init__",
             "(self, lock: UiLock, clock: Callable[[], float], lock_timeout: float, "
-            "stale_after: float, read_lock_timeout: float = 90.0) -> None",
+            "stale_after: float, read_lock_timeout: float = 90.0, "
+            "on_write: Callable[[], None] | None = None) -> None",
         ),
         sig(
             "3.8",
@@ -808,7 +810,7 @@ def outlook_table() -> list[Expectation]:
             "ALL=All Mailboxes",
         ),
         sig("3.15", f"{rows}:is_key", "(ref: str) -> bool"),
-        sig("3.15", f"{rows}:RefRegistry.__init__", "(self, capacity: int = 500) -> None"),
+        sig("3.15", f"{rows}:RefRegistry.__init__", "(self, capacity: int = 5000) -> None"),
         sig(
             "3.15",
             f"{rows}:RowFinder.__init__",

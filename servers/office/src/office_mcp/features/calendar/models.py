@@ -213,6 +213,7 @@ class Attendee:
 class AttendeeList:
     people: tuple[Attendee, ...] = ()
     responses: Responses = field(default_factory=Responses)
+    partial: bool = False
 
     @property
     def total(self) -> int:
@@ -220,8 +221,10 @@ class AttendeeList:
 
     @property
     def complete(self) -> bool:
-        return len(self.people) == self.total and all(
-            person.response is not MyResponse.UNKNOWN for person in self.people
+        return (
+            not self.partial
+            and len(self.people) == self.total
+            and all(person.response is not MyResponse.UNKNOWN for person in self.people)
         )
 
 

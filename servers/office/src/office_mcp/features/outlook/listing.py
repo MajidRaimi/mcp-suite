@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date, timedelta
 
@@ -14,6 +15,7 @@ FOLDER = re.compile(
     r"^(?P<name>.+?)(?:;\s*(?P<count>\d+)\s+(?:(?P<kind>unread|unseen)\s+)?messages?)?$"
 )
 FAVORITES = "favorites"
+SENT_NAMES = frozenset({"sent", "sent items"})
 PATH_SEPARATOR = "/"
 FOLDER_TOKEN = re.compile(r"^\s*Folder:\s*(?P<folder>[^,]+),")
 PINNED_GROUP = "pinned"
@@ -109,9 +111,13 @@ def folder_pairs(nodes: list[Node]) -> list[tuple[Node, Folder]]:
     return pairs
 
 
+def same_place(first: str, second: str) -> bool:
+    names = {normalize(first), normalize(second)}
+    return len(names) == 1 or names <= SENT_NAMES
+
+
 def folder_matches(folder: Folder, wanted: str) -> bool:
-    target = normalize(wanted)
-    return normalize(folder.name) == target or normalize(folder.path) == target
+    return same_place(folder.name, wanted) or normalize(folder.path) == normalize(wanted)
 
 
 def pick_folder_pair(pairs: list[tuple[Node, Folder]], wanted: str) -> tuple[Node, Folder] | None:
@@ -174,22 +180,33 @@ def fold_members(parsed: list[Row], members: list[Row]) -> None:
 
 
 def told_apart(rows: list[Row]) -> list[Row]:
-    totals = Counter(row.summary.key for row in rows if not in_top_results(row))
+    apart = summaries_apart([row.summary for row in rows])
+    return [
+        row if summary is row.summary else replace(row, summary=summary)
+        for row, summary in zip(rows, apart, strict=True)
+    ]
+
+
+def summaries_apart(summaries: Sequence[Summary]) -> list[Summary]:
+    totals = Counter(summary.key for summary in summaries if not is_top_result(summary))
     seen: Counter[str] = Counter()
-    apart: list[Row] = []
-    for row in rows:
-        key = row.summary.key
-        if totals[key] < 2 or in_top_results(row):
-            apart.append(row)
+    apart: list[Summary] = []
+    for summary in summaries:
+        key = summary.key
+        if totals[key] < 2 or is_top_result(summary):
+            apart.append(summary)
             continue
         seen[key] += 1
-        twin = replace(row.summary, key=digest(f"{key}\n{seen[key]} of {totals[key]}"))
-        apart.append(replace(row, summary=twin))
+        apart.append(replace(summary, key=digest(f"{key}\n{seen[key]} of {totals[key]}")))
     return apart
 
 
 def in_top_results(row: Row) -> bool:
-    return normalize(row.summary.group) == TOP_RESULTS
+    return is_top_result(row.summary)
+
+
+def is_top_result(summary: Summary) -> bool:
+    return normalize(summary.group) == TOP_RESULTS
 
 
 def has_twins(summary: Summary) -> bool:

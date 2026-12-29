@@ -107,7 +107,9 @@ class Runner:
         lock_timeout: float,
         stale_after: float,
         read_lock_timeout: float = READ_LOCK_TIMEOUT,
+        on_write: Callable[[], None] | None = None,
     ) -> None:
+        self._on_write = on_write or (lambda: None)
         self._lock = lock
         self._clock = clock
         self._lock_timeout = lock_timeout
@@ -125,7 +127,11 @@ class Runner:
         def run(waited: float) -> T:
             if waited > self._stale_after:
                 raise BusyError(stale_message(waited))
-            return work(Deadline.after(self._clock, budget))
+            self._on_write()
+            try:
+                return work(Deadline.after(self._clock, budget))
+            finally:
+                self._on_write()
 
         return self._run(run, self._lock_timeout)
 

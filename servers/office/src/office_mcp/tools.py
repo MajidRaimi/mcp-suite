@@ -121,6 +121,7 @@ def office_status(container: Container) -> Record:
             lambda: container.mail.get().health_record(),
         ),
         "outlook_undo_delay_seconds": container.outlook_settings.get().reader.undo_delay,
+        **container.local_record(),
         **settings_record(container.settings),
         "persona": container.persona.status().to_record(),
     }

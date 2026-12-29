@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+from fakes.store import Obj, StoreBuilder
+
+from office_mcp.shared.errors import LocalStoreError
+from office_mcp.shared.hxstore.blocks import StoreFile, lz4_inflater
+from office_mcp.shared.hxstore.index import StoreIndex
+from office_mcp.shared.hxstore.objects import HxObject, objects
+from office_mcp.shared.hxstore.tables import Table, object_key
+
+KIND = 0x4F
+TAG = 0x200
+
+
+def note(key: int, text: str, stamp: int = 1, tag: int = TAG) -> Obj:
+    return Obj(KIND, tag, key, stamp=stamp, texts={300: text})
+
+
+def read_text(item: HxObject) -> str:
+    return item.text(300)
+
+
+def notes_index(path: Path) -> tuple[StoreIndex, Table[int, str]]:
+    table = Table(KIND, TAG, read_text, object_key)
+    return StoreIndex(StoreFile(path, lz4_inflater()), [table]), table
+
+
+def rewrite(builder: StoreBuilder) -> None:
+    before = builder.path.stat().st_mtime_ns
+    builder.save()
+    os.utime(builder.path, ns=(before + 1_000_000, before + 1_000_000))
+
+
+@pytest.fixture
+def builder(tmp_path: Path) -> StoreBuilder:
+    return StoreBuilder(tmp_path / "HxStore.hxd")
+
+
+def test_objects_are_read_with_their_text() -> None:
+    payload = note(7, "Budget").encoded() + note(8, "ميزانية").encoded()
+
+    found = [(item.key, item.text(300), item.trusted) for item in objects(payload, {KIND})]
+
+    assert found == [(7, "Budget", True), (8, "ميزانية", True)]
+
+
+def test_newest_copy_wins_and_older_copies_stay_reachable(builder: StoreBuilder) -> None:
+    builder.add(note(7, "new", stamp=9))
+    builder.add(note(7, "old", stamp=3))
+    index, table = notes_index(builder.save())
+
+    index.refresh()
+
+    assert table.get(7) == "new"
+    assert [copy.record for copy in table.copies(7)] == ["new", "old"]
+
+
+def test_refresh_reads_added_blocks_and_forgets_removed_ones(builder: StoreBuilder) -> None:
+    first = builder.add(note(7, "first"))
+    index, table = notes_index(builder.save())
+    index.refresh()
+    revision = index.revision
+
+    del builder.blocks[first]
+    builder.add(note(8, "second"))
+    rewrite(builder)
+    index.refresh()
+
+    assert (table.get(7), table.get(8)) == (None, "second")
+    assert index.revision > revision
+
+
+def test_unchanged_file_is_not_read_again(builder: StoreBuilder) -> None:
+    builder.add(note(7, "first"))
+    index, _ = notes_index(builder.save())
+    index.refresh()
+    revision = index.revision
+
+    index.refresh()
+
+    assert index.revision == revision
+
+
+@pytest.mark.parametrize("crowded", [False, True])
+@pytest.mark.parametrize("switch", [0, 1])
+def test_directory_lists_the_current_blocks(
+    builder: StoreBuilder, crowded: bool, switch: int
+) -> None:
+    kept = {builder.add(note(key, f"note {key}")) for key in range(1, 40)}
+    builder.add(note(90, "deleted"), listed=False)
+    builder.crowded, builder.switch = crowded, switch
+    builder.save()
+
+    directory = StoreFile(builder.path, lz4_inflater()).directory()
+
+    assert directory is not None
+    assert directory.offsets == kept
+
+
+def test_block_missing_from_two_newer_directories_is_forgotten(builder: StoreBuilder) -> None:
+    builder.add(note(7, "kept"))
+    builder.add(note(8, "deleted"), listed=False)
+    index, table = notes_index(builder.save())
+    index.refresh()
+    seen = [table.get(8)]
+    for _ in range(2):
+        rewrite(builder)
+        index.refresh()
+        seen.append(table.get(8))
+
+    assert seen == ["deleted", "deleted", None]
+    assert table.get(7) == "kept"
+
+
+def test_new_block_counts_before_the_directory_lists_it(builder: StoreBuilder) -> None:
+    builder.add(note(7, "before", stamp=1))
+    index, table = notes_index(builder.save())
+    index.refresh()
+
+    fresh = builder.add(note(7, "after", stamp=2), listed=False)
+    rewrite(builder)
+    index.refresh()
+    early = table.get(7)
+    builder.unlisted.discard(fresh)
+    for _ in range(3):
+        rewrite(builder)
+        index.refresh()
+
+    assert (early, table.get(7)) == ("after", "after")
+
+
+def test_torn_directory_keeps_every_block(builder: StoreBuilder) -> None:
+    builder.add(note(7, "kept"))
+    builder.add(note(8, "unlisted"), listed=False)
+    path = builder.save()
+    raw = bytearray(path.read_bytes())
+    raw[0x68] = 77
+    path.write_bytes(bytes(raw))
+    index, table = notes_index(path)
+
+    index.refresh()
+
+    assert StoreFile(path, lz4_inflater()).directory() is None
+    assert (table.get(7), table.get(8)) == ("kept", "unlisted")
+
+
+def test_damaged_block_is_left_out_and_read_when_it_is_whole(builder: StoreBuilder) -> None:
+    builder.add(note(7, "fine"))
+    torn = builder.add(note(8, "torn"))
+    whole = builder.blocks[torn]
+    builder.blocks[torn] = whole[:-1] + bytes([whole[-1] ^ 0xFF])
+    index, table = notes_index(builder.save())
+    index.refresh()
+    early = table.get(8)
+
+    builder.blocks[torn] = whole
+    rewrite(builder)
+    index.refresh()
+
+    assert (early, table.get(7), table.get(8)) == (None, "fine", "torn")
+
+
+def test_unknown_layout_is_refused_for_good(builder: StoreBuilder) -> None:
+    builder.add(note(7, "other layout", tag=TAG + 8))
+    index, _ = notes_index(builder.save())
+
+    for _ in range(2):
+        with pytest.raises(LocalStoreError, match="layout"):
+            index.refresh()
+
+    assert not index.ready
+
+
+def test_missing_and_foreign_files_are_reported(tmp_path: Path) -> None:
+    foreign = tmp_path / "foreign.hxd"
+    foreign.write_bytes(b"something else entirely")
+
+    for path in (tmp_path / "missing.hxd", foreign):
+        index, _ = notes_index(path)
+        with pytest.raises(LocalStoreError):
+            index.refresh()

@@ -9,6 +9,7 @@ from office_mcp.features.calendar.compose.factory import CalendarCompose, build_
 from office_mcp.features.calendar.compose.tools import CalendarComposeTools
 from office_mcp.features.calendar.factory import build_calendar
 from office_mcp.features.calendar.forms import refuse_typed_work
+from office_mcp.features.calendar.local.service import LocalCalendar
 from office_mcp.features.calendar.recent import RecentWeeks
 from office_mcp.features.calendar.service import CalendarService
 from office_mcp.features.calendar.tools import CalendarTools
@@ -43,6 +44,12 @@ from office_mcp.features.teams.reading.tools import TeamsReadingTools
 from office_mcp.features.teams.writing.factory import build_teams_writing
 from office_mcp.features.teams.writing.service import TeamsWritingService
 from office_mcp.features.teams.writing.tools import TeamsWritingTools
+from office_mcp.local_reading import (
+    ChangeStamps,
+    LocalReading,
+    build_local_reading,
+    change_stamps,
+)
 from office_mcp.shared.errors import SettingsError
 from office_mcp.shared.owner import Owner
 from office_mcp.shared.registry import ToolSpec, enabled_specs, unknown_names
@@ -76,11 +83,35 @@ class Container:
     people: Lazy[PeopleService]
     teams_reading: Lazy[TeamsReadingService]
     teams_writing: Lazy[TeamsWritingService]
+    local: Lazy[LocalReading | None]
+
+    def local_calendar(self) -> LocalCalendar | None:
+        local = self.local.get()
+        return local.calendar if local is not None else None
+
+    def local_record(self) -> dict[str, object]:
+        local = self.local.get()
+        if local is None:
+            return {"local_store": False}
+        return {"local_store": True, **local.store.to_record()}
+
+    def warm_up(self) -> None:
+        if self.settings.local_store is None:
+            return
+        local = self.local.get()
+        if local is not None:
+            local.store.start()
 
 
-def build_runner(settings: Settings) -> Runner:
+def build_runner(settings: Settings, on_write: Callable[[], None]) -> Runner:
     lock = ProcessUiLock(settings.lock_file, time.monotonic, time.sleep)
-    return Runner(lock, time.monotonic, settings.lock_timeout, settings.stale_after)
+    return Runner(
+        lock,
+        time.monotonic,
+        settings.lock_timeout,
+        settings.stale_after,
+        on_write=on_write,
+    )
 
 
 def build_guarded_runtime(settings: Settings, outlook: Callable[[], OutlookDriver]) -> Runtime:
@@ -92,28 +123,41 @@ def build_guarded_runtime(settings: Settings, outlook: Callable[[], OutlookDrive
 
 
 def build_mail_with_drafts(
-    runtime: Runtime, outlook: OutlookDriver, drafts: Lazy[Drafts]
+    runtime: Runtime,
+    outlook: OutlookDriver,
+    drafts: Lazy[Drafts],
+    local: LocalReading | None,
 ) -> MailService:
-    mail = build_mail(runtime, outlook)
+    mail = build_mail(runtime, outlook, local.mail if local is not None else None)
     mail.bind_drafts(lambda: drafts.get().reader)
     return mail
 
 
+def build_local(
+    settings: Settings, runtime: Lazy[Runtime], outlook: Lazy[OutlookDriver], stamps: ChangeStamps
+) -> LocalReading | None:
+    if settings.local_store is None:
+        return None
+    return build_local_reading(settings.local_store, runtime.get(), outlook.get(), stamps)
+
+
 def build_container(settings: Settings) -> Container:
     registry = RefRegistry()
-    recent_weeks = RecentWeeks(time.monotonic)
+    stamps = change_stamps(settings)
+    recent_weeks = RecentWeeks(time.monotonic, on_clear=stamps.calendar.mark)
     runtime = Lazy(lambda: build_guarded_runtime(settings, lambda: outlook.get()))
     outlook = Lazy(lambda: build_outlook_driver(runtime.get(), registry))
     teams = Lazy(lambda: build_teams_driver(runtime.get(), refuse_typed_work))
+    local = Lazy(lambda: build_local(settings, runtime, outlook, stamps))
     persona = build_persona(settings)
     persona_guard = build_persona_guard(persona)
     drafts: Lazy[Drafts] = Lazy(lambda: build_drafts(compose.get(), outlook.get().gateway))
-    mail = Lazy(lambda: build_mail_with_drafts(runtime.get(), outlook.get(), drafts))
+    mail = Lazy(lambda: build_mail_with_drafts(runtime.get(), outlook.get(), drafts, local.get()))
     compose = Lazy(lambda: build_compose(runtime.get(), outlook.get(), mail.get(), persona_guard))
     return Container(
         settings=settings,
         owner=Owner(settings.owner_name, settings.owner_email),
-        runner=build_runner(settings),
+        runner=build_runner(settings, stamps.apps.mark),
         runtime=runtime,
         registry=registry,
         outlook=outlook,
@@ -142,6 +186,7 @@ def build_container(settings: Settings) -> Container:
         people=Lazy(lambda: build_people(runtime.get(), outlook.get())),
         teams_reading=Lazy(lambda: build_teams_reading(runtime.get(), teams.get())),
         teams_writing=Lazy(lambda: build_teams_writing(runtime.get(), teams.get(), persona_guard)),
+        local=local,
     )
 
 
@@ -158,7 +203,7 @@ def all_specs(container: Container) -> list[ToolSpec]:
         *DraftTools(runner, container.drafts, owner, rules).specs(),
         *OutlookSettingsTools(runner, container.outlook_settings, owner).specs(),
         *PeopleTools(runner, container.people, owner).specs(),
-        *CalendarTools(runner, container.calendar, owner, rules).specs(),
+        *CalendarTools(runner, container.calendar, owner, rules, container.local_calendar).specs(),
         *CalendarComposeTools(
             runner,
             container.calendar_compose,

@@ -117,6 +117,9 @@ def email_head(email: Email, warnings: Sequence[str]) -> Record:
         "attachments": [attachment.to_record() for attachment in email.attachments],
         "draft": False,
         **email.facts.to_record(),
+        "other_mails": [other.to_record() for other in email.other_mails],
+        "source": email.source.value,
+        "not_checked": list(email.not_checked),
     }
 
 

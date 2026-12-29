@@ -122,10 +122,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     try:
         settings = apply_arguments(Settings.from_env(), args)
-        server = create_server(build_container(settings))
+        container = build_container(settings)
+        server = create_server(container)
     except SettingsError as error:
         print(f"office-mcp: {error}", file=sys.stderr)
         raise SystemExit(2) from error
+    container.warm_up()
     serve(server, settings)
 
 

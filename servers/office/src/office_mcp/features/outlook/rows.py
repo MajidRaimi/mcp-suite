@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -16,6 +17,7 @@ from office_mcp.features.outlook.listing import (
     in_top_results,
     parse_rows,
     pick_folder_pair,
+    same_place,
     shared_key,
 )
 from office_mcp.features.outlook.models import Folder, Row, Summary
@@ -39,7 +41,7 @@ if TYPE_CHECKING:
 
 KEY_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 DEFAULT_FOLDER = "Inbox"
-DEFAULT_CAPACITY = 500
+DEFAULT_CAPACITY = 5000
 MAX_LOAD_MORE = 20
 HEAD_ROWS = 5
 TAB_SECONDS = 3.0
@@ -54,7 +56,6 @@ SEARCH_UNSURE = (
     "Outlook opened the search but its list did not change in time, so these results can be "
     "incomplete or still show the folder's own mail; search again before relying on them"
 )
-SENT_NAMES = frozenset({"sent", "sent items"})
 KEY_GONE = "the conversation changed or a day passed; list or search again"
 
 
@@ -108,30 +109,34 @@ class RefRegistry:
     def __init__(self, capacity: int = DEFAULT_CAPACITY) -> None:
         self._capacity = max(capacity, 1)
         self._entries: OrderedDict[str, Known] = OrderedDict()
+        self._lock = threading.Lock()
 
     def remember(self, rows: Sequence[Row], locator: Locator) -> None:
         copies = Counter(
             (shared_key(row.summary), row.summary.folder) for row in rows if not in_top_results(row)
         )
-        for row in rows:
-            summary = row.summary
-            alone = copies[(shared_key(summary), summary.folder)] <= 1
-            self._entries[summary.key] = Known(locator, summary, alone)
-            self._entries.move_to_end(summary.key)
-        while len(self._entries) > self._capacity:
-            self._entries.popitem(last=False)
+        with self._lock:
+            for row in rows:
+                summary = row.summary
+                alone = copies[(shared_key(summary), summary.folder)] <= 1
+                self._entries[summary.key] = Known(locator, summary, alone)
+                self._entries.move_to_end(summary.key)
+            while len(self._entries) > self._capacity:
+                self._entries.popitem(last=False)
 
     def known(self, key: str) -> Known | None:
-        found = self._entries.get(key)
-        if found is not None:
-            self._entries.move_to_end(key)
-        return found
+        with self._lock:
+            found = self._entries.get(key)
+            if found is not None:
+                self._entries.move_to_end(key)
+            return found
 
     def forget_folder(self, *names: str) -> int:
         gone = {normalize(name) for name in names}
-        keys = [key for key, known in self._entries.items() if places_of(known) & gone]
-        for key in keys:
-            del self._entries[key]
+        with self._lock:
+            keys = [key for key, known in self._entries.items() if places_of(known) & gone]
+            for key in keys:
+                del self._entries[key]
         return len(keys)
 
     def locate(self, key: str) -> Locator | None:
@@ -142,11 +147,6 @@ class RefRegistry:
 def places_of(known: Known) -> set[str]:
     listed = known.locator.folder if isinstance(known.locator, FolderLocator) else ""
     return {normalize(name) for name in (known.summary.folder, listed) if name}
-
-
-def same_place(first: str, second: str) -> bool:
-    names = {normalize(first), normalize(second)}
-    return len(names) == 1 or names <= SENT_NAMES
 
 
 def list_head(gateway: OutlookGateway) -> tuple[str, ...]:

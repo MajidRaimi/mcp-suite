@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from enum import StrEnum
 from typing import Any
 
 from office_mcp.shared.node import Node
+
+
+class Source(StrEnum):
+    WINDOW = "outlook_window"
+    STORE = "outlook_store"
 
 
 @dataclass(frozen=True)
@@ -139,6 +145,26 @@ class MessageFacts:
 
 
 @dataclass(frozen=True)
+class OtherMail:
+    key: str
+    sender: str
+    sent: str
+    preview: str
+    folder: str
+    newer: bool
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "from": self.sender,
+            "sent": self.sent,
+            "preview": self.preview,
+            "folder": self.folder,
+            "newer": self.newer,
+        }
+
+
+@dataclass(frozen=True)
 class Email:
     subject: str
     tags: tuple[str, ...]
@@ -159,3 +185,6 @@ class Email:
     text_length: int = 0
     lead: str = ""
     facts: MessageFacts = MessageFacts()
+    source: Source = Source.WINDOW
+    not_checked: tuple[str, ...] = ()
+    other_mails: tuple[OtherMail, ...] = ()

@@ -22,6 +22,8 @@ OFFICE_STATUS = (
     "calendar or a person is not tried, so a true answer does not promise that they load. Also "
     "reports `accessibility`, `session` (ok, locked or secure_input), `frontmost_app`, "
     "`teams_enhanced_mode` and the configuration: `read_only`, `tool_groups`, `experimental`, "
+    "`local_store` (whether Outlook's local store is read for fast answers, with "
+    "`local_store_ready` and `local_store_problem`, the reason why it did not answer last time), "
     "`persona`, `send_only_to` (the recipient allowlist, or null) and `self_chat_thread`. "
     "Changes nothing and opens nothing."
 )
