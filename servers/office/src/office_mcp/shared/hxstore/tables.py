@@ -20,10 +20,11 @@ class Copy[R]:
     rank: Rank
     place: Place
     record: R
+    round: int = 0
 
     @property
-    def order(self) -> tuple[Rank, int, int]:
-        return (self.rank, self.place.block.offset, self.place.position)
+    def order(self) -> tuple[Rank, int, int, int]:
+        return (self.rank, -self.round, self.place.block.offset, self.place.position)
 
 
 def object_key(item: HxObject) -> int:
@@ -48,15 +49,19 @@ class Table[K: Hashable, R]:
         self._read = read
         self._key = key
         self._rank = rank
+        self._round = 0
         self._copies: dict[K, list[Copy[R]]] = {}
         self._latest: dict[K, Copy[R]] = {}
 
     def __len__(self) -> int:
         return len(self._latest)
 
+    def begin_round(self) -> None:
+        self._round += 1
+
     def add(self, item: HxObject, place: Place) -> K:
         key = self._key(item)
-        copy = Copy(self._rank(item), place, self._read(item))
+        copy = Copy(self._rank(item), place, self._read(item), self._round)
         self._copies.setdefault(key, []).append(copy)
         latest = self._latest.get(key)
         if latest is None or copy.order > latest.order:

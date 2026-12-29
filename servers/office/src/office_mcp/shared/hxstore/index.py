@@ -142,6 +142,8 @@ class StoreIndex:
     def _take(self, refs: set[BlockRef]) -> bool:
         added = [ref for ref in refs if ref not in self._held]
         gone = [ref for ref in self._held if ref not in refs]
+        for table in self._tables.values():
+            table.begin_round()
         damaged = 0
         whole = True
         for ref, payload in self._blocks.payloads(added):

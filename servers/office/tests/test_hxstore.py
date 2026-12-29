@@ -287,3 +287,21 @@ def test_a_directory_that_was_torn_once_is_read_again(
     index.refresh()
 
     assert table.get(8) is None
+
+
+def test_a_new_copy_with_the_same_stamp_waits_until_it_replaces_the_listed_one(
+    builder: StoreBuilder,
+) -> None:
+    offset = builder.add(note(8, "committed"))
+    index, table = notes_index(builder.save())
+    index.refresh()
+    newer = builder.add(note(8, "in progress"), listed=False)
+    rewrite(builder)
+    index.refresh()
+    during = table.get(8)
+
+    builder.unlisted = {offset} | (builder.unlisted - {newer})
+    rewrite(builder)
+    index.refresh()
+
+    assert (during, table.get(8)) == ("committed", "in progress")
