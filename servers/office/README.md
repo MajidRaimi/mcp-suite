@@ -183,16 +183,18 @@ Reading through the screen takes 1 to 10 seconds. With `OFFICE_MCP_LOCAL_STORE=t
 
 | Answered from the store | Still read in the app |
 |---|---|
-| `outlook_conversations`, `outlook_needs_reply`, `outlook_follow_ups` | Drafts, `refresh=true`, the filters `to_me`, `mentions_me` and `category` |
+| `outlook_conversations`, `outlook_needs_reply`, `outlook_follow_ups` | Drafts, `refresh=true`, `load_more`, the filters `to_me`, `mentions_me` and `category` |
 | `outlook_read` | Drafts, `details=true`, `keep_unread=false`, a `ref` that is not a key, a mail whose text Outlook did not keep |
 | `outlook_search`: subject, people, text and attachment names | `full=true`, search operators such as `from:`, and every search that finds nothing locally |
-| `calendar_events` from 90 days ago to 350 days ahead, `calendar_event` | `refresh=true`, `full=true`, other dates |
+| `calendar_events` from 90 days ago to 350 days ahead, `calendar_event` | `refresh=true`, `full=true`, other dates, an event whose people or details Outlook did not keep |
 
 Every answer has a `source`: `outlook_store`, `outlook_window` or `teams_window`. The server goes back to the app by itself, with the same result fields, when:
 
 - Outlook is not running, is offline or shows an old date;
 - the file did not change for 15 minutes and Outlook cannot be confirmed to work;
-- this server changed the calendar less than 5 minutes ago, so that you never see the state before your own change (after a change to mail the answer waits up to 4 seconds instead);
+- this server changed the calendar less than 2 minutes ago, or Outlook has not saved its file since a change made through this server, so that you never see the state before your own change (after a change to mail the answer first waits up to 4 seconds for that);
+- the file is damaged or its list of current entries cannot be read, because deleted mail could then show up;
+- more than one own calendar is in the file;
 - the file has a layout that this version does not know, for example after an Outlook update.
 
 `office_status` shows the reason in `local_store_problem`. The first reading takes about 10 seconds after the start and the server then needs about 450 MB of memory for a store of 200 MB. The file format is not documented by Microsoft; [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) names the projects whose published work on it made this possible.

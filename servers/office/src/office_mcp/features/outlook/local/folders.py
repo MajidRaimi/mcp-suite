@@ -32,9 +32,6 @@ class FolderTree:
         by_name = [folder for folder in self.own if same_place(folder.name, wanted)]
         return by_name[0] if len(by_name) == 1 else None
 
-    def of_type(self, kind: FolderType) -> StoredFolder | None:
-        return next((folder for folder in self.own if folder.type == kind), None)
-
     def path(self, folder: StoredFolder) -> str:
         names = [folder.name]
         above = self.folders.get(folder.parent)
