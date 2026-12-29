@@ -36,6 +36,7 @@ from office_mcp.features.outlook.window import FocusedTab
 from office_mcp.shared.hxstore.objects import FIRST_DAY
 
 NO_PREVIEW = "No message preview"
+NO_SUBJECT = "No subject"
 MEETING_REQUEST = "IPM.Schedule.Meeting.Request"
 INVITATION = "Invitation"
 NOT_COUNTED_AS_NEWER = frozenset({FolderType.DELETED, FolderType.DRAFTS})
@@ -329,7 +330,7 @@ class Mailbox:
     def _summary(
         self, header: Header, shown_at: datetime, group: str, index: int, place: MailList
     ) -> Summary:
-        title = shown_title((*header.names, header.subject))
+        title = shown_title((*header.names, header.subject.strip() or NO_SUBJECT))
         label = time_label(shown_at, self._today)
         preview = shown_preview(header.preview) or NO_PREVIEW
         messages = self._message_count(header)

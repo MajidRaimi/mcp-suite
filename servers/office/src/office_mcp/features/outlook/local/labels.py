@@ -18,7 +18,7 @@ SATURDAY = 5
 
 def time_label(moment: datetime, today: date) -> str:
     day = moment.date()
-    if day >= today:
+    if day == today:
         return f"{moment:%H:%M}"
     if day == today - timedelta(days=1):
         return YESTERDAY
@@ -39,7 +39,9 @@ def group_label(header: Header, moment: datetime, today: date) -> str:
     if header.pinned:
         return PINNED
     day = moment.date()
-    if day >= today:
+    if day > today:
+        return ""
+    if day == today:
         return TODAY
     if day == today - timedelta(days=1):
         return YESTERDAY

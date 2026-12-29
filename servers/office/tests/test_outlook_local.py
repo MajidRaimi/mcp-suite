@@ -409,3 +409,15 @@ def test_silent_parts_and_unclosed_marks_of_a_mail() -> None:
 
     assert content_words(html) == "one two three"
     assert content_words("<!-- open " * 20_000 + "<" * 20_000 + "end").endswith("end")
+
+
+def test_a_snoozed_mail_and_one_without_a_subject_look_like_in_the_window(tmp_path: Path) -> None:
+    later = riyadh(20, 8)
+    office = desk(
+        tmp_path, Mail(11, "", riyadh(15)), Mail(12, "Later", riyadh(15), sorted_at=later)
+    )
+
+    assert [(row.time_label, row.date, row.title) for row in office.rows()] == [
+        ("20/11/2026", "2026-11-20", "Omar Example, Later"),
+        ("Yesterday", "2026-11-15", "Omar Example, No subject"),
+    ]
