@@ -21,6 +21,11 @@ PAGING = (
     "`next_offset`."
 )
 
+FROM_THE_STORE = (
+    " `source` says where the answer comes from: outlook_store is Outlook's own local store, which "
+    "answers at once and changes nothing on screen, outlook_window is the app itself."
+)
+
 OUTLOOK_FOLDERS = (
     "List Outlook mail folders with `name`, `path` (parents joined by /), `level`, `unread`, "
     "`total` and `unseen` counts where Outlook shows them. Favorites shortcuts are left out. "
@@ -42,6 +47,7 @@ OUTLOOK_CONVERSATIONS = (
     "tab at a time. A filter that the owner set himself is never removed; `warnings` then says "
     "that the list may be incomplete. `refresh` asks Outlook to sync first, waits up to 15 "
     "seconds, and is refused while an Outbox is listed or the account's folders are not on screen."
+    + FROM_THE_STORE
     + PAGING
     + VIEW_RESTORED
 ) + OUTLOOK_UNAVAILABLE
@@ -63,24 +69,33 @@ OUTLOOK_READ = (
     "the message that the list shows; `notes` then says how many newer messages the conversation "
     "has. A mail in Drafts comes back with `draft` true, its recipients, text, attachments and "
     "`scheduled_for`. "
+    "From outlook_store `not_checked` names what was not looked at (details=true reads it in "
+    "Outlook) and `other_mails` lists the other mails of the conversation, each with a `key` that "
+    "only outlook_read takes; `newer` marks those that arrived later. "
     "`warnings` must be told to the owner. Selecting the conversation marks it read in Outlook."
+    + FROM_THE_STORE
     + UNREAD_RESTORE
     + VIEW_RESTORED
 ) + OUTLOOK_UNAVAILABLE
 
 OUTLOOK_SEARCH = (
-    "Search mail with Outlook's own search, by words in `query`, by filters, or both; `query` may "
-    "be empty when a filter is given. `sender` and `recipient` take a name or an email address, "
-    "`subject` words from the subject, `since` and `until` dates as YYYY-MM-DD (both included), "
-    "and `has_attachments`, `unread` and `flagged` true or false. Outlook applies the filters and "
+    "Search mail by words in `query`, by filters, or both; `query` may be empty when a filter is "
+    "given. The mail that Outlook keeps on this Mac is searched first, and Outlook's own search "
+    "runs when that finds nothing; `searched` says which one answered and where it looked. Pass "
+    "full=true for Outlook's own search at once, which also looks inside attached files. "
+    "`sender` and `recipient` take a name or an email address, `subject` words from the subject, "
+    "`since` and `until` dates as YYYY-MM-DD (both included), and `has_attachments`, `unread` and "
+    "`flagged` true or false. Outlook applies the filters and "
     "dates, attachments, unread and flags are checked again on every result; results that do not "
     "fit are left out and counted in `warnings`. `applied` says how each filter was applied. "
     "These are properties of a conversation, so a filter can match an older mail in it. "
     "`scope` is folder, subfolders (both use `folder`, or the folder on screen), mailbox or "
     "all. The result also has `query` and `scope`; each entry of `results` is a conversation like "
     "outlook_conversations returns, with the `folder` it lives in and the result `group` "
-    "(Top Results or All Results). No match gives count 0. The query is added to Outlook's "
-    "search history; the search is closed and the previous scope put back afterwards."
+    "(Top Results or All Results). No match gives count 0. A `thread` line in a result names the "
+    "older mail that matched, with a key for outlook_read. Outlook's own search adds the query to "
+    "its history; it is closed and the previous scope put back afterwards."
+    + FROM_THE_STORE
     + PAGING
     + VIEW_RESTORED
 ) + OUTLOOK_UNAVAILABLE

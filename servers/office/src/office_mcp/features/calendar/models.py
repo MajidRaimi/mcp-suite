@@ -163,6 +163,10 @@ class CalendarEvent:
         }
 
 
+def sort_key(event: CalendarEvent) -> tuple[str, bool, str, str]:
+    return (event.day.isoformat(), not event.all_day, event.start.isoformat(), event.subject)
+
+
 @dataclass(frozen=True)
 class Responses:
     accepted: int | None = None
@@ -209,6 +213,7 @@ class Attendee:
 class AttendeeList:
     people: tuple[Attendee, ...] = ()
     responses: Responses = field(default_factory=Responses)
+    partial: bool = False
 
     @property
     def total(self) -> int:
@@ -216,8 +221,10 @@ class AttendeeList:
 
     @property
     def complete(self) -> bool:
-        return len(self.people) == self.total and all(
-            person.response is not MyResponse.UNKNOWN for person in self.people
+        return (
+            not self.partial
+            and len(self.people) == self.total
+            and all(person.response is not MyResponse.UNKNOWN for person in self.people)
         )
 
 
@@ -325,6 +332,7 @@ class EventListing:
     query: EventQuery
     events: tuple[CalendarEvent, ...]
     warnings: tuple[str, ...] = ()
+    age_seconds: int = 0
 
 
 @dataclass(frozen=True)

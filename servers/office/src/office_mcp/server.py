@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
-from collections.abc import Sequence, Set
+from collections.abc import Callable, Sequence, Set
 from dataclasses import replace
+from functools import partial
+from socket import socket
 
 import uvicorn
 from mcp.server.mcpserver import MCPServer
@@ -18,9 +21,12 @@ from office_mcp.features.persona.render import instructions_block
 from office_mcp.shared.errors import SettingsError
 from office_mcp.shared.http import BearerTokenMiddleware, transport_security
 from office_mcp.shared.registry import ToolGroup, ToolSpec, annotations_for
+from office_mcp.shared.runner import Runner
 from office_mcp.shared.settings import TRANSPORTS, Settings, parse_port, parse_transport
 
 STREAMABLE_HTTP_PATH = "/mcp"
+UPFRONT_META = {"anthropic/alwaysLoad": True}
+FINISHING_SECONDS = 10.0
 
 
 def server_instructions(container: Container, tools: Set[str]) -> str:
@@ -32,12 +38,13 @@ def server_instructions(container: Container, tools: Set[str]) -> str:
     return text.instructions(container.owner, settings.zone.name, groups, tools, block)
 
 
-def strict_tool(spec: ToolSpec) -> Tool:
+def strict_tool(spec: ToolSpec, upfront: bool = False) -> Tool:
     tool = Tool.from_function(
         spec.function,
         name=spec.name,
         description=spec.description,
         annotations=annotations_for(spec.effect),
+        meta=dict(UPFRONT_META) if upfront else None,
     )
     arguments = tool.fn_metadata.arg_model
     arguments.model_config["extra"] = "forbid"
@@ -49,10 +56,11 @@ def strict_tool(spec: ToolSpec) -> Tool:
 def create_server(container: Container) -> MCPServer:
     specs = exposed_specs(container)
     names = frozenset(spec.name for spec in specs)
+    upfront = container.settings.tool_policy.upfront
     server = MCPServer(
         "office",
         instructions=server_instructions(container, names),
-        tools=[strict_tool(spec) for spec in specs],
+        tools=[strict_tool(spec, spec.name in upfront) for spec in specs],
     )
     server.custom_route("/health", methods=["GET"], include_in_schema=False)(health)
     return server
@@ -75,11 +83,22 @@ def http_app(server: MCPServer, settings: Settings) -> Starlette:
     return app
 
 
-def serve(server: MCPServer, settings: Settings) -> None:
+class PatientServer(uvicorn.Server):
+    def __init__(self, config: uvicorn.Config, before_exit: Callable[[], None]) -> None:
+        super().__init__(config)
+        self._before_exit = before_exit
+
+    async def shutdown(self, sockets: list[socket] | None = None) -> None:
+        await super().shutdown(sockets)
+        await asyncio.to_thread(self._before_exit)
+
+
+def serve(server: MCPServer, settings: Settings, runner: Runner) -> None:
     if settings.transport == "stdio":
         server.run("stdio")
         return
-    uvicorn.run(http_app(server, settings), host=settings.host, port=settings.port)
+    config = uvicorn.Config(http_app(server, settings), host=settings.host, port=settings.port)
+    PatientServer(config, partial(runner.await_finished, FINISHING_SECONDS)).run()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -119,11 +138,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     try:
         settings = apply_arguments(Settings.from_env(), args)
-        server = create_server(build_container(settings))
+        container = build_container(settings)
+        server = create_server(container)
     except SettingsError as error:
         print(f"office-mcp: {error}", file=sys.stderr)
         raise SystemExit(2) from error
-    serve(server, settings)
+    container.warm_up()
+    serve(server, settings, container.runner)
 
 
 if __name__ == "__main__":

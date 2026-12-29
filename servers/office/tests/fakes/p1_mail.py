@@ -7,6 +7,7 @@ from pathlib import Path
 from fakes.drivers import FAKE_NOW, FAKE_TODAY, OutlookRig, outlook_rig
 from fakes.outlook_gateway import FakeOutlookGateway
 from fakes.workspace import FakeWorkspace
+from office_mcp.features.outlook.local.service import LocalMail
 from office_mcp.features.outlook.mail.reader import MailReader
 from office_mcp.features.outlook.mail.search import SearchService
 from office_mcp.features.outlook.mail.service import MailService
@@ -283,6 +284,7 @@ def mail_rig(
     suggestions: FakeSuggestions | None = None,
     ignored_unread: int = 0,
     facts: FakeFacts | None = None,
+    local: LocalMail | None = None,
 ) -> MailRig:
     facts = facts or FakeFacts()
     rig = outlook_rig(gateway, workspace=FakeWorkspace(frontmost=OWNER_APP))
@@ -308,6 +310,7 @@ def mail_rig(
         None,
         lambda: OWNER_EMAIL,
         lambda: FAKE_TODAY,
+        local=local,
     )
     return MailRig(rig, gateway, marker, core, control, source, mail)
 

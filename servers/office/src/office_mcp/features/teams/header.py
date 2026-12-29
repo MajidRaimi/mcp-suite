@@ -25,8 +25,12 @@ class ThreadKind(StrEnum):
     NOTES = "notes"
 
 
+def chat_header(root: Node) -> Node | None:
+    return root.find(lambda node: node.dom_id.startswith(HEADER_PREFIX))
+
+
 def open_thread_id(root: Node) -> str | None:
-    header = root.find(lambda node: node.dom_id.startswith(HEADER_PREFIX))
+    header = chat_header(root)
     if header is None:
         return None
     thread_id = header.dom_id.removeprefix(HEADER_PREFIX).strip()
@@ -34,7 +38,7 @@ def open_thread_id(root: Node) -> str | None:
 
 
 def header_name(root: Node) -> str:
-    header = root.find(lambda node: node.dom_id.startswith(HEADER_PREFIX))
+    header = chat_header(root)
     if header is None:
         return ""
     named = header.find(lambda node: node is not header and bool(node.label()))

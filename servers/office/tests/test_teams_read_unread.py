@@ -97,5 +97,5 @@ def test_chat_with_only_own_messages_cannot_be_restored() -> None:
     result = reading(gateway).read("omar", 30, 0, keep_unread=True)
 
     assert result.restored_unread is False
-    assert "none from others" in result.notes[0]
+    assert "none from others" in result.notes[-1]
     assert gateway.pressed == [OMAR, ALICE]

@@ -8,9 +8,10 @@ from office_mcp.features.outlook.actions.gateway import ActionsGateway
 from office_mcp.features.outlook.actions.items import detailed
 from office_mcp.features.outlook.actions.labels import submenu_titles
 from office_mcp.features.outlook.actions.watch import Target
+from office_mcp.features.outlook.listing import same_place
 from office_mcp.features.outlook.matching import subject_tail
 from office_mcp.features.outlook.models import Row
-from office_mcp.features.outlook.rows import FolderLocator, RowFinder, same_place
+from office_mcp.features.outlook.rows import FolderLocator, RowFinder
 from office_mcp.shared.errors import OfficeError, TargetError
 from office_mcp.shared.results import ItemResult
 from office_mcp.shared.text import normalize

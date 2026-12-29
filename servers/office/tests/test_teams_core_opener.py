@@ -15,6 +15,7 @@ from office_mcp.features.teams.chats.parse import parse_chats
 from office_mcp.features.teams.chats.service import ChatService
 from office_mcp.features.teams.header import open_thread_id
 from office_mcp.features.teams.identity import ThreadIdentity
+from office_mcp.features.teams.loading import QuietNeeded
 from office_mcp.features.teams.messages.parse import parse_messages
 from office_mcp.shared.errors import (
     AmbiguousTargetError,
@@ -284,6 +285,80 @@ def test_a_chat_switch_while_the_messages_load_is_never_read_as_the_asked_chat()
 
     with pytest.raises(UiTimeoutError, match="nothing was read"):
         opener.open(BOB, for_write=False)
+
+
+def full_after_a_moment(_row: ChatRow) -> QuietNeeded:
+    return lambda _pane, _compared: 0.5
+
+
+def test_a_read_ends_on_the_renewed_header_and_reads_only_the_pane_again() -> None:
+    teams = ReusedHeader()
+
+    opened = teams.opener().open_to_read(BOB, full_after_a_moment)
+
+    assert open_thread_id(opened.root) == BOB
+    assert [message.text for message in parse_messages(opened.root, UTC)] == ["hello"]
+    assert teams.gateway.pressed == [BOB]
+
+
+def test_a_chat_switch_while_a_read_loads_is_never_read_as_the_asked_chat() -> None:
+    teams = ReusedHeader()
+    clock = FakeClock()
+    waiter = fake_waiter(clock)
+    chats = ChatService(teams.gateway, lambda: TODAY, waiter)
+    opener = ChatOpener(teams.gateway, chats, waiter, teams.renew)
+
+    def switch() -> None:
+        teams.open = SAM
+        teams.gateway.show(teams.render())
+
+    def switch_soon(_row: ChatRow) -> QuietNeeded:
+        clock.alarms.append((clock() + 0.2, switch))
+        return full_after_a_moment(_row)
+
+    with pytest.raises(UiTimeoutError, match="nothing was read"):
+        opener.open_to_read(BOB, switch_soon)
+
+
+def test_a_chat_that_is_open_but_still_loading_is_awaited() -> None:
+    clock = FakeClock()
+    waiter = fake_waiter(clock)
+    newest = message("1790000000000", "Bob Sample", "hello", "October 19, 2026 9:00 AM")
+    earlier = message("1789000000000", "Bob Sample", "before", "October 18, 2026 9:00 AM")
+    full = teams_window("Chat | Bob Sample", TODAY_ROWS, [*earlier, *newest], thread=BOB)
+    gateway = FakeTeamsGateway([bob_open()])
+    clock.alarms = [(0.3, lambda: gateway.show(full))]
+    opener = ChatOpener(gateway, ChatService(gateway, lambda: TODAY, waiter), waiter)
+
+    opened = opener.open_to_read(BOB, full_after_a_moment)
+
+    assert gateway.pressed == []
+    assert [message.text for message in parse_messages(opened.root, UTC)] == ["before", "hello"]
+
+
+def test_a_header_that_turns_into_the_asked_chat_is_proof() -> None:
+    teams = ReusedHeader()
+    before = teams.render()
+    teams.open = BOB
+    teams.gateway.show(teams.render())
+    identity = ThreadIdentity(teams.gateway, fake_waiter(), teams.renew)
+
+    confirmed = identity.confirm_switch(before, BOB, "Bob Sample")
+
+    assert confirmed is not None
+    assert open_thread_id(confirmed) == BOB
+
+
+def test_a_header_that_never_turns_or_names_somebody_else_is_no_proof() -> None:
+    teams = ReusedHeader()
+    before = teams.render()
+    identity = ThreadIdentity(teams.gateway, fake_waiter(), teams.renew)
+
+    assert identity.confirm_switch(before, BOB, "Bob Sample") is None
+    teams.reported = BOB
+    teams.gateway.show(teams.render())
+    never_renewed = ThreadIdentity(teams.gateway, fake_waiter())
+    assert never_renewed.confirm_switch(before, BOB, "Bob Sample") is None
 
 
 def test_a_chat_left_on_another_tab_is_put_back_on_its_messages() -> None:

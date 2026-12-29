@@ -12,13 +12,13 @@ Tools come in three groups. `read` is always on; `organize` and `send` are enabl
 
 | Tool | Parameters (defaults) | Returns | Side effects |
 |---|---|---|---|
-| `office_status` | none | What can be used right now, read from the screen. Outlook: `outlook_running`, `outlook_working`, `outlook_online`, `outlook_today`, `outlook_sign_in_needed`, `outlook_problems`, `outlook_account`, `outlook_mode`, `outlook_undo_delay_seconds` (null until `outlook_settings` read the section `composing`). People: `people_ready`, `people_problems`. Teams: `teams_running`, `teams_working`, `teams_presence`, `teams_problems`, `teams_enhanced_mode`. Calendar: `calendar_ready`, `calendar_problems`. Also `accessibility`, `frontmost_app`, `session`, and the configuration: `read_only`, `tool_groups`, `experimental`, `disabled_tools`, `persona`, `send_only_to`, `self_chat_thread`. Null means it could not be told | None; opens nothing |
+| `office_status` | none | What can be used right now, read from the screen. Outlook: `outlook_running`, `outlook_working`, `outlook_online`, `outlook_today`, `outlook_sign_in_needed`, `outlook_problems`, `outlook_account`, `outlook_mode`, `outlook_undo_delay_seconds` (null until `outlook_settings` read the section `composing`). People: `people_ready`, `people_problems`. Teams: `teams_running`, `teams_working`, `teams_presence`, `teams_problems`, `teams_enhanced_mode`. Calendar: `calendar_ready`, `calendar_problems`. Fast answers: `local_store`, `local_store_ready`, `local_store_problem`. Also `accessibility`, `frontmost_app`, `session`, and the configuration: `read_only`, `tool_groups`, `experimental`, `disabled_tools`, `persona`, `send_only_to`, `self_chat_thread`. Null means it could not be told | None; opens nothing |
 | `office_persona` | none | The persona file state, version, prose and rules, plus the rules in words per channel | None |
 | `office_check_text` | `text`, `channel` (`email`, `teams` or `rsvp`), `subject` (""), `context` (""), `account` ("") | The persona review: `ok`, `final_text`, `final_subject`, `violations`, `fixes`, `warnings`, `persona_version` | None |
 | `outlook_folders` | `offset` (0) | Folders with `name`, `path`, `level`, `unread`, `total`, `unseen`, in the [list envelope](#paging-and-warnings); Favorites duplicates are skipped | None |
 | `outlook_conversations` | `folder` ("Inbox"), `unread_only` (false), `days` (none), `limit` (50, 0 means all), `load_more` (0), `view` (`current`, `focused`, `other` or `both`), `offset` (0), `filter` (none; `flagged`, `completed`, `has_files`, `pinned`, `meeting`, `to_me` or `mentions_me`), `category` (none), `refresh` (false) | Conversations newest first in the list envelope, each with a `key`, flags, counts, title, time label, ISO date, preview, `folder`, `view`, `flagged`, `replied`, `forwarded`, `has_attachments`, `pinned` | Switches Outlook to `folder` and the tab; loads older pages for `days` and `load_more`; `to_me`, `mentions_me` and `category` turn on Outlook's own list filter for a moment; `refresh` syncs first; puts the view back |
 | `outlook_read` | `ref`, `folder` (none), `keep_unread` (true), `max_body` (20000), `max_messages` (20), `message` (none; a `number` from an earlier read), `body_offset` (0), `details` (false) | The latest email with sender, recipients, sent time, notes, body, `messages` (newest first, each with `number` and `truncated`), `attachments`, `notices`, `external_sender`, `reactions`, `draft` and `warnings`. `details=true` adds `categories`, `archive_policy`, `retention_label`, `pinned` and `can_react`. A mail in Drafts comes back with `draft` true, its current `key` and `scheduled_for`. Long text comes in parts: `body_length`, `truncated`, `next_body_offset`, `more_messages` | Selects the conversation. With `keep_unread=true` an unread email is marked unread again (Outlook comes to the front for that). `details` and drafts also need Outlook in front, and opening a draft can change its key |
-| `outlook_search` | `query` ("" when a filter is given), `scope` (`mailbox`; also `folder`, `subfolders`, `all`), `folder` (none), `limit` (25), `load_more` (0), `offset` (0), and the filters `sender`, `recipient`, `subject`, `since`, `until` (YYYY-MM-DD), `has_attachments`, `unread`, `flagged` | The list envelope plus `query`, `scope` and `applied` (how each filter was applied); each result has `folder` and `group` | Runs Outlook's search and always cancels it, restoring the previous scope |
+| `outlook_search` | `query` ("" when a filter is given), `scope` (`mailbox`; also `folder`, `subfolders`, `all`), `folder` (none), `limit` (25), `load_more` (0), `offset` (0), and the filters `sender`, `recipient`, `subject`, `since`, `until` (YYYY-MM-DD), `has_attachments`, `unread`, `flagged`, and `full` (false; `true` asks Outlook's own search at once) | The list envelope plus `query`, `scope`, `searched` and `applied` (how each filter was applied); each result has `folder` and `group` | Runs Outlook's search and always cancels it, restoring the previous scope. With `OFFICE_MCP_LOCAL_STORE` on, nothing on screen moves unless the local search finds nothing or `full=true` |
 | `outlook_people` | `query` (2 to 100 characters), `limit` (8), `source` (`suggestions` or `contacts`) | `name`, `email`, `source` in the list envelope, from Outlook's suggestions and recently read mail. `contacts` looks in your saved contacts and adds `phone`, `company` and `details` | Types into the search field without searching, then clears it. `contacts` opens People in Outlook for a moment |
 | `outlook_needs_reply` | `days` (7), `folder` ("Inbox"), `view` (`both`), `limit` (30), `offset` (0) | Conversations that may wait on you, with a `reason`, unread first, in the list envelope | Same as `outlook_conversations` |
 | `outlook_follow_ups` | `min_days` (2), `max_days` (14), `limit` (30), `offset` (0) | Sent mail with no answer in the list envelope: `key`, `subject`, `sent_date`, `to_preview`, `days_waiting` | Opens Sent Items and the Inbox, then puts the view back |
@@ -26,8 +26,8 @@ Tools come in three groups. `read` is always on; `organize` and `send` are enabl
 | `people_search` | `query` (part of a name or address), `limit` (5) | `people` with `name`, `email`, `title`, `department`, plus `count`, `may_have_more` and `notes` | Types into Outlook's search field without searching, then clears it |
 | `people_profile` | `person` (exact address or full name) | The contact card: name, email, `phones`, company, title, department, office, `manager`, presence, `availability`, `working_from`, `work_hours`, `local_time`, `time_zone`. Null means Outlook does not show it | Opens the contact window for a moment and closes it |
 | `people_org` | `person` (none, meaning you), `peers` (true), `reports` (true) | The org chart around one person: `person`, `managers` (from the top down), `direct_reports`, `peers`, `works_with`, `truncated`, `read_at`, `cached` | Opens Outlook's Org Explorer and puts the view back. A chart is kept for up to 10 minutes |
-| `calendar_events` | `start` (today, ISO date), `days` (1 to 31, default 1), `include_canceled` (false), `limit` (100), `offset` (0) | `start`, `end`, `total`, `events`, `truncated`, `next_offset` and `warnings`. Each event has an `id`, subject, start, end, `all_day`, location, `online_meeting`, organizer, show-as, recurring, canceled | Teams switches to its Calendar for a moment and goes back |
-| `calendar_event` | `event` (an `id` from `calendar_events`), `notes_offset` (0), `attendees_offset` (0) | Time, recurrence pattern, location, organizer, `is_organizer`, `my_response`, response counts, attendees with their responses, `attendees_complete`, notes, `join_url`, `reference`, `warnings` | Opens and closes the event card and its full page; never answers or joins |
+| `calendar_events` | `start` (today, ISO date), `days` (1 to 31, default 1), `include_canceled` (false), `limit` (100), `offset` (0), `refresh` (false) | `start`, `end`, `total`, `events`, `truncated`, `next_offset`, `age_seconds` (above 0 when a week read less than a minute ago is reused) and `warnings`. Each event has an `id`, subject, start, end, `all_day`, location, `online_meeting`, organizer, show-as, recurring, canceled | Teams switches to its Calendar for a moment and goes back |
+| `calendar_event` | `event` (an `id` from `calendar_events`), `notes_offset` (0), `attendees_offset` (0), `full` (false; `true` always opens the event in Teams) | Time, recurrence pattern, location, organizer, `is_organizer`, `my_response`, response counts, attendees with their responses, `attendees_complete`, notes, `join_url`, `reference`, `warnings` | Opens and closes the event card and its full page; never answers or joins |
 | `calendar_availability` | `people` (1 to 20 addresses), `start`, `end`, `duration_minutes` (30) | `slots`, each with `all_free`, `organizer` (you) and the addresses that are `free`, `tentative`, `busy`, `away` or `unknown`, plus `everyone_free`, `truncated` and `warnings` | Fills in a new event form, reads the Scheduling Assistant and discards the form; nobody is notified |
 | `teams_chats` | `unread_only` (false), `section` (none), `limit` (0, means all), `order` (`section`, or `recent` for newest first), `expand` (false, opens collapsed sections), `offset` (0) | `chats` from the chat list with unread and muted flags, presence, preview, sender and date, plus `total`, `next_offset`, `collapsed_sections`, `more_available` | Switches Teams to the Chat view if needed |
 | `teams_read` | `chat`, `limit` (30), `older` (0), `keep_unread` (false), `before` (none; a message id) | The chat and its `messages` (author, mine, time, text, `quote`, `edited`), `next_before` for the page before, `restored_unread` and `notes` | Opens the chat, so Teams marks it read. `keep_unread=true` marks the newest message from someone else unread again |
@@ -177,6 +177,28 @@ The server uses [pyobjc](https://pyobjc.readthedocs.io) to call the macOS Access
 
 Before doing anything, every Outlook tool checks that Outlook is working. If Outlook shows the "Outlook is offline" banner, or its calendar's "Today" is not the Mac's date, the tool fails with an "Outlook is not working right now" error that says what is wrong and how to fix it, instead of returning out-of-date mail. A banner that asks to sign in again is a warning, not an error, because mail can keep arriving behind it: results carry it in `warnings`. `office_status` runs the same check for Outlook and looks for the Teams app bar, the Calendar button and the Org Explorer button, but never opens or focuses an app, so it cannot promise that a page loads.
 
+### Fast answers from Outlook's local store
+
+Reading through the screen takes 1 to 10 seconds. With `OFFICE_MCP_LOCAL_STORE=true` the server reads the file in which the new Outlook keeps its mail and calendar (`HxStore.hxd` in your Outlook profile) and answers most questions in well under a second, without touching the screen, marking anything read or making a network call. The file is opened read-only and never copied. No sign-in token is read.
+
+| Answered from the store | Still read in the app |
+|---|---|
+| `outlook_conversations`, `outlook_needs_reply`, `outlook_follow_ups` | Drafts, `refresh=true`, `load_more`, the filters `to_me`, `mentions_me` and `category` |
+| `outlook_read` | Drafts, `details=true`, `keep_unread=false`, a `ref` that is not a key, a mail whose text Outlook did not keep |
+| `outlook_search`: subject, people, text and attachment names | `full=true`, search operators such as `from:`, and every search that finds nothing locally |
+| `calendar_events` from 90 days ago to 350 days ahead, `calendar_event` | `refresh=true`, `full=true`, other dates, an event whose people or details Outlook did not keep |
+
+Every answer has a `source`: `outlook_store`, `outlook_window` or `teams_window`. The server goes back to the app by itself, with the same result fields, when:
+
+- Outlook is not running, is offline or shows an old date;
+- the file did not change for 15 minutes and Outlook cannot be confirmed to work;
+- this server changed the calendar less than 2 minutes ago, or Outlook has not saved its file since a change made through this server, so that you never see the state before your own change (after a change to mail the answer first waits up to 4 seconds for that);
+- the file is damaged or its list of current entries cannot be read, because deleted mail could then show up;
+- more than one own calendar is in the file;
+- the file has a layout that this version does not know, for example after an Outlook update.
+
+`office_status` shows the reason in `local_store_problem`. The first reading takes about 10 seconds after the start and the server then needs about 450 MB of memory for a store of 200 MB. The file format is not documented by Microsoft; [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) names the projects whose published work on it made this possible.
+
 ## Requirements
 
 - macOS with a logged-in GUI session (the apps must be on screen, not running behind a locked or headless session).
@@ -184,6 +206,7 @@ Before doing anything, every Outlook tool checks that Outlook is working. If Out
 - The new Microsoft Teams (bundle id `com.microsoft.teams2`), signed in.
 - English UI in both apps. The parsers match English labels such as "Load more conversations", "Mark as Unread" and "Unread message".
 - Date formats: the Outlook message list must show dates as D/M/YYYY with 12-hour or 24-hour times. The Teams chat list shows dates as M/D or M/D/YYYY.
+- For `OFFICE_MCP_LOCAL_STORE`: the default Outlook profile (`Main Identity`) with one mailbox, day/month/year dates and a 24-hour clock in the message list, so that keys are the same from both sources.
 - The Accessibility permission for the process that starts the server (see [Setup](#setup)).
 - [uv](https://docs.astral.sh/uv/) and Python 3.13 (uv installs Python for you).
 
@@ -232,6 +255,7 @@ The server reads these variables from its environment. `.env.example` lists ever
 | `OFFICE_MCP_READ_ONLY` | `false` | `true` exposes only the stable `read` tools, whatever the other variables say. |
 | `OFFICE_MCP_DISABLED_TOOLS` | unset | Comma-separated tool names to hide. |
 | `OFFICE_MCP_EXPERIMENTAL` | unset | Comma-separated experimental tool names to register, or `all`. Listing `calendar_create` allows it to save repeating events. |
+| `OFFICE_MCP_UPFRONT_TOOLS` | unset | Comma-separated tool names that Claude Code loads at the start of a session instead of searching for them first (`anthropic/alwaysLoad`). Saves a step on the questions you ask most; every name costs context in each session. |
 | `OFFICE_MCP_PERSONA_FILE` | `~/.config/office-mcp/persona.md` | The persona file. Setting it explicitly makes a missing file block sends. |
 | `OFFICE_MCP_PERSONA_REQUIRED` | `false` | `true` blocks every send while the persona file is missing or invalid. |
 | `OFFICE_MCP_SEND_ONLY_TO` | unset | Recipient allowlist: `user@domain`, `@domain`, `outlook:self` (`OFFICE_MCP_OWNER_EMAIL`, or else the address signed in to Outlook), `teams:self` and `teams:<thread id>` entries. Unset means no allowlist. |
@@ -243,6 +267,7 @@ The server reads these variables from its environment. `.env.example` lists ever
 | `OFFICE_MCP_LOCK_FILE` | `~/Library/Caches/office-mcp/ui.lock` | Cross-process lock shared by the server and the CLI. |
 | `OFFICE_MCP_LOCK_TIMEOUT` | `20` | Seconds a write waits for the lock before it fails as busy (1 to 300). Reads wait at least 90 seconds. |
 | `OFFICE_MCP_STALE_AFTER` | `10` | A write that waited longer than this for the lock refuses to act (1 to 300). |
+| `OFFICE_MCP_LOCAL_STORE` | `false` | `true` answers from [Outlook's local store](#fast-answers-from-outlooks-local-store) where it can. |
 | `OFFICE_MCP_DOWNLOAD_DIR` | unset | Absolute folder for `outlook_save_attachment`. The tool is registered only when it is set. |
 | `OFFICE_MCP_UPLOAD_DIR` | unset | The only folder that files can be attached from, for example `~/Downloads/Office uploads`. It must be a visible folder directly inside `~/Downloads` and differ from the download folder. While unset, `attachments` is refused. |
 
@@ -406,6 +431,7 @@ src/office_mcp/
 - **"holds the text of an untitled draft"**: Drafts has a draft without subject and recipient, and the new mail showed the same text, so it was left alone. Give that draft a subject or delete it.
 - **"did not prove that it shows the chosen row"**: two mails in the list look the same and their recipients do not tell them apart. Finish or delete one of them in Outlook.
 - **`people_ready: false`**: pin Org Explorer in Outlook's left bar.
+- **`local_store_problem`** in `office_status`: why the last question was answered by the app instead of the local store. "unknown layout" stays until this server is updated for your Outlook version; the tools keep working through the screen.
 - **`calendar_ready: false`**: pin Calendar in the Teams app bar.
 - **DuplicateSendError**: the same text went out recently, or the same mail still waits in Drafts for its send time (cancel that one with `outlook_undo_send` and its key). Pass `allow_duplicate=true` only when it really must go out again.
 - **"office-mcp reads Outlook and Teams through the macOS accessibility API..."**: the server runs on a machine that is not a Mac, or pyobjc is missing.

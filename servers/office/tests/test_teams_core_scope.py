@@ -130,6 +130,52 @@ def test_foreground_scope_raises_teams_and_gives_the_front_back() -> None:
     assert scope.focus is FocusOutcome.RESTORED
 
 
+def test_a_header_that_turns_after_the_first_look_is_looked_at_again() -> None:
+    gateway = FakeTeamsGateway([chat_open(BOB, "Bob Sample")])
+    rig = teams_rig(gateway)
+    clock = rig.app.clock
+    alice = chat_open(ALICE, "Alice Example")
+    clock.alarms = [(clock() + 0.2, lambda: gateway.show(alice))]
+    pressed: list[object] = []
+
+    def press(node: Node) -> None:
+        pressed.append(node.handle)
+        gateway.show(activity() if node.handle == "rail:Activity" else alice)
+
+    gateway.on_press = press
+
+    with rig.driver.scope(ScopeOptions(foreground=False, restore_view=True)) as scope:
+        scope.show_app(TeamsApp.ACTIVITY)
+
+    assert pressed == ["rail:Activity", "rail:Chat"]
+
+
+def test_switching_the_app_waits_for_the_old_button_to_turn_off() -> None:
+    both = replace_rail_value(chat_open(BOB, "Bob Sample"), ACTIVITY_APP_ID, "1")
+    gateway = FakeTeamsGateway([chat_open(BOB, "Bob Sample")])
+    rig = teams_rig(gateway)
+    clock = rig.app.clock
+
+    def press(_node: Node) -> None:
+        gateway.show(both)
+        clock.alarms.append((clock() + 0.9, lambda: gateway.show(activity())))
+
+    gateway.on_press = press
+
+    with rig.driver.scope(QUIET) as scope:
+        before = gateway.snapshots
+        root = scope.show_app(TeamsApp.ACTIVITY)
+        looks = gateway.snapshots - before
+
+    assert root.title == "Activity"
+    assert looks <= 2
+
+
+def replace_rail_value(node: Node, dom_id: str, value: str) -> Node:
+    kids = tuple(replace_rail_value(kid, dom_id, value) for kid in node.children)
+    return replace(node, children=kids, value=value if node.dom_id == dom_id else node.value)
+
+
 def test_quiet_scope_raises_teams_only_when_asked() -> None:
     rig = teams_rig(
         FakeTeamsGateway([chat_open(BOB, "Bob Sample")]),

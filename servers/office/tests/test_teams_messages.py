@@ -126,7 +126,8 @@ def test_read_trusts_the_header_thread_id_over_the_title() -> None:
 def test_read_loads_older_messages_by_scrolling() -> None:
     newer = opened_bob(bob_messages()[3:])
     older = opened_bob(bob_messages())
-    gateway = FakeTeamsGateway([newer, newer, newer, older])
+    gateway = FakeTeamsGateway([newer])
+    gateway.on_scroll = lambda _node: gateway.show(newer, older)
 
     conversation = message_service(gateway).read("bob", limit=0, older=3)
 

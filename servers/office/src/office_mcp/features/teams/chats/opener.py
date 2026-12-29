@@ -2,13 +2,20 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from itertools import count
 
 from office_mcp.features.teams.chats.models import ChatRow
 from office_mcp.features.teams.chats.service import ChatService
 from office_mcp.features.teams.gateway import TeamsGateway
-from office_mcp.features.teams.header import ThreadKind, open_thread_id, thread_kind
+from office_mcp.features.teams.header import (
+    ThreadKind,
+    chat_header,
+    header_name,
+    open_thread_id,
+    thread_kind,
+)
 from office_mcp.features.teams.identity import ThreadIdentity, already_fresh
+from office_mcp.features.teams.loading import ChildCount, PaneLoading, QuietNeeded
+from office_mcp.features.teams.looks import grafted
 from office_mcp.features.teams.messages.parse import message_pane, shown_message_ids
 from office_mcp.features.teams.patience import Patience
 from office_mcp.shared.errors import (
@@ -25,7 +32,6 @@ WRITE_TARGET_HINT = "use the thread id or the exact chat name from teams_chats"
 CHANNEL_REFUSAL = "office-mcp never writes in Teams channels or other teams' threads"
 MAX_CANDIDATES = 8
 CHAT_TAB_ID = "com.microsoft.chattabs.chat"
-FILL_WAIT = 5.0
 NOTHING: frozenset[str] = frozenset()
 
 
@@ -74,10 +80,11 @@ class ChatOpener:
         chats: ChatService,
         waiter: Waiter,
         renew: Callable[[], None] = already_fresh,
+        count_children: ChildCount | None = None,
     ) -> None:
         self._gateway = gateway
         self._chats = chats
-        self._waiter = waiter
+        self.loading = PaneLoading(gateway, waiter, count_children or self._children_shown)
         self._patience = Patience(gateway, waiter)
         self._identity = ThreadIdentity(gateway, waiter, renew)
 
@@ -86,13 +93,28 @@ class ChatOpener:
         row = resolve_for_write(query, rows) if for_write else self._chats.resolve(query, rows)
         return self.open_row(row)
 
+    def open_to_read(
+        self, query: str, quiet_needed: Callable[[ChatRow], QuietNeeded]
+    ) -> OpenedChat:
+        row = self._chats.resolve(query, self._chats.rows())
+        opened, stale = self._shown(row)
+        root = self._read(row, opened, stale or NOTHING, quiet_needed(row))
+        return OpenedChat(row, root, row.chat.thread_id)
+
     def open_row(self, row: ChatRow) -> OpenedChat:
+        opened, stale = self._shown(row)
+        root = opened if stale is None else self._filled(row, opened, stale)
+        return OpenedChat(row=row, root=root, thread_id=row.chat.thread_id)
+
+    def _shown(self, row: ChatRow) -> tuple[Node, frozenset[str] | None]:
         root = self._gateway.snapshot()
-        thread_id = row.chat.thread_id
-        if not shows_thread(root, row) or message_pane(root) is None:
-            stale = frozenset(shown_message_ids(root)) if not shows_thread(root, row) else NOTHING
-            root = self._filled(row, self._reach(row, stale, root), stale)
-        return OpenedChat(row=row, root=root, thread_id=thread_id)
+        if not shows_thread(root, row):
+            stale = frozenset(shown_message_ids(root))
+        elif message_pane(root) is None:
+            stale = NOTHING
+        else:
+            return root, None
+        return self._reach(row, stale, root), stale
 
     def show_row(self, row: ChatRow) -> None:
         root = self._gateway.snapshot()
@@ -103,9 +125,10 @@ class ChatOpener:
         return listed_row(self._chats.rows(), thread_id)
 
     def _reach(self, row: ChatRow, stale: frozenset[str], root: Node) -> Node:
+        was_open = shows_thread(root, row)
         return self._patience.reach(
             lambda current: self._press(current, row),
-            lambda current: self._landed(current, row, stale),
+            lambda current: self._landed(current, row, stale, was_open),
             lambda: UiTimeoutError(f"Teams did not open the chat {row.chat.name!r} in time"),
             root,
         )
@@ -118,31 +141,66 @@ class ChatOpener:
             return
         fresh = listed_row(self._chats.listed(root), row.chat.thread_id)
         self._gateway.press((fresh or row).node)
+        self.loading.await_switch(root)
+        self._identity.renew()
 
-    def _landed(self, current: Node, row: ChatRow, stale: frozenset[str]) -> Node | None:
+    def _landed(
+        self, current: Node, row: ChatRow, stale: frozenset[str], was_open: bool
+    ) -> Node | None:
         if not moved(current, stale):
             return None
-        root = self._identity.confirm(row.chat.thread_id, row.chat.name)
+        thread_id, name = row.chat.thread_id, row.chat.name
+        if was_open:
+            root = self._identity.confirm(thread_id, name)
+        else:
+            root = self._identity.confirm_switch(current, thread_id, name)
         return root if root is not None and moved(root, stale) else None
 
     def _filled(self, row: ChatRow, opened: Node, stale: frozenset[str]) -> Node:
         pane = message_pane(opened)
         if pane is None:
             return opened
-        looks = count(1)
+        self.loading.filled(row.chat.thread_id, pane, stale)
+        return self._confirmed(row, stale)
 
-        def sample() -> int:
-            shown = pane if next(looks) == 1 else self._gateway.look(pane)
-            return len(shown_message_ids(shown)) if moved(shown, stale) else 0
-
-        self._waiter.settle(sample, minimum=1, timeout=FILL_WAIT)
+    def _confirmed(self, row: ChatRow, stale: frozenset[str]) -> Node:
         root = self._identity.confirm(row.chat.thread_id, row.chat.name)
         if root is None or not moved(root, stale):
-            raise UiTimeoutError(
-                f"Teams left the chat {row.chat.name!r} while its messages were loading, so "
-                "nothing was read from it"
-            )
+            raise left_while_loading(row)
         return root
+
+    def _read(
+        self, row: ChatRow, opened: Node, stale: frozenset[str], quiet_needed: QuietNeeded
+    ) -> Node:
+        pane = message_pane(opened)
+        if pane is None:
+            return opened
+        filled = self.loading.filled(row.chat.thread_id, pane, stale, quiet_needed)
+        first = frozenset(shown_message_ids(pane))
+        if not first:
+            return self._confirmed(row, stale)
+        root = grafted(opened, pane, filled)
+        same_messages = not first.isdisjoint(shown_message_ids(filled))
+        if not same_messages or not moved(root, stale) or not self._same_header(opened):
+            raise left_while_loading(row)
+        return root
+
+    def _same_header(self, opened: Node) -> bool:
+        header = chat_header(opened)
+        if header is None:
+            return False
+        now = self._gateway.look(header)
+        return (now.dom_id, header_name(now)) == (header.dom_id, header_name(header))
+
+    def _children_shown(self, node: Node) -> int:
+        return len(self._gateway.look(node).children)
+
+
+def left_while_loading(row: ChatRow) -> UiTimeoutError:
+    return UiTimeoutError(
+        f"Teams left the chat {row.chat.name!r} while its messages were loading, so nothing was "
+        "read from it"
+    )
 
 
 def listed_row(rows: list[ChatRow], thread_id: str) -> ChatRow | None:

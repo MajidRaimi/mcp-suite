@@ -504,3 +504,17 @@ def test_cli_flags_override_environment() -> None:
 
     assert (applied.transport, applied.host, applied.port) == ("streamable-http", "0.0.0.0", 9100)
     assert apply_arguments(settings(), build_parser().parse_args([])).transport == "stdio"
+
+
+def test_only_the_named_tools_ask_to_be_loaded_upfront() -> None:
+    current = settings({"OFFICE_MCP_UPFRONT_TOOLS": "calendar_events"})
+    server = create_server(build_container(current))
+
+    marked = {tool.name: tool.meta for tool in anyio.run(server.list_tools) if tool.meta}
+
+    assert marked == {"calendar_events": {"anthropic/alwaysLoad": True}}
+
+
+def test_an_unknown_upfront_tool_stops_the_server() -> None:
+    with pytest.raises(SettingsError, match="calender_events"):
+        create_server(build_container(settings({"OFFICE_MCP_UPFRONT_TOOLS": "calender_events"})))

@@ -48,6 +48,7 @@ class ToolPolicy:
     disabled: frozenset[str]
     experimental: frozenset[str]
     all_experimental: bool
+    upfront: frozenset[str] = frozenset()
 
     def allows(self, spec: ToolSpec) -> bool:
         if spec.group not in self.groups or spec.name in self.disabled:
@@ -104,4 +105,4 @@ def enabled_specs(specs: Iterable[ToolSpec], policy: ToolPolicy) -> list[ToolSpe
 
 def unknown_names(specs: Iterable[ToolSpec], policy: ToolPolicy) -> tuple[str, ...]:
     known = {spec.name for spec in specs}
-    return tuple(sorted((policy.disabled | policy.experimental) - known))
+    return tuple(sorted((policy.disabled | policy.experimental | policy.upfront) - known))

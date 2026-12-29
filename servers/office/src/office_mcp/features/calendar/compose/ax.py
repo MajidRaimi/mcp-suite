@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 from contextlib import suppress
-from importlib import import_module
-from typing import Any
 
 from office_mcp.features.calendar.ax import repeats_table_rows
-from office_mcp.features.calendar.compose.gateway import Typist
 from office_mcp.features.calendar.compose.page import (
     MENU_ITEM,
     PAGE_TITLE,
@@ -14,6 +11,7 @@ from office_mcp.features.calendar.compose.page import (
     find_page,
     folded,
 )
+from office_mcp.features.calendar.nudge import Typist
 from office_mcp.features.teams.gateway import TeamsGateway
 from office_mcp.shared.ax import AxApp
 from office_mcp.shared.errors import (
@@ -64,22 +62,6 @@ NEVER_PRESSED = frozenset(
         "open in new window",
     }
 )
-
-
-class QuartzTypist:
-    def __init__(self, quartz: Any) -> None:
-        self._quartz = quartz
-
-    @classmethod
-    def load(cls) -> QuartzTypist:
-        return cls(import_module("Quartz"))
-
-    def type_character(self, pid: int, character: str) -> None:
-        for down in (True, False):
-            event = self._quartz.CGEventCreateKeyboardEvent(None, 0, down)
-            self._quartz.CGEventSetFlags(event, 0)
-            self._quartz.CGEventKeyboardSetUnicodeString(event, len(character), character)
-            self._quartz.CGEventPostToPid(pid, event)
 
 
 class AxFormGateway:

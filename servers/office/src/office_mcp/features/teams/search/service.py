@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import replace
 from datetime import date
 from itertools import count
 
@@ -11,6 +12,7 @@ from office_mcp.features.teams.reading.view import ReadScope
 from office_mcp.features.teams.search.models import Match, SearchAnswer
 from office_mcp.features.teams.search.parse import (
     NOTHING,
+    answers_typed_text,
     fits,
     parse_results,
     search_input,
@@ -32,6 +34,10 @@ MAX_QUERY = 200
 RESULT_WAIT = 5.0
 EMPTY_WAIT = 1.5
 STABLE_LOOKS = 3
+ANSWER_POLL = 0.1
+FOOTER_WAIT = 0.8
+FOUND_QUIET = 0.3
+NOTHING_FOUND_QUIET = 1.0
 ESCAPE = Shortcut(Key.ESCAPE)
 CLEAR_ESCAPES = 2
 NO_BOX = "the Teams search box was not found"
@@ -59,14 +65,15 @@ class SearchReader:
         self._gateway = gateway
         self._waiter = waiter
         self._today = today
+        self._keen = replace(waiter, poll=ANSWER_POLL)
         self._patience = Patience(gateway, waiter)
 
     def search(self, scope: ReadScope, query: str) -> SearchAnswer:
         text = checked_query(query)
         self._patience.find(search_input, lambda: ElementNotFoundError(NO_BOX))
         scope.cleanup.push(CLEAR_SEARCH, self._clear)
-        opened = self._ask(text)
-        if fits(opened, text):
+        opened = self._with_footer(self._ask(text))
+        if fits(opened, text) or answers_typed_text(opened):
             return self._answer(opened, text)
         earlier = self._empty_box_list(opened)
         return self._answer(self._ask_again(opened, text), text, earlier)
@@ -80,7 +87,40 @@ class SearchReader:
             return SearchAnswer(results, (UNMATCHED,))
         return SearchAnswer((), (UNRELATED,) if shown_labels(root) else ())
 
+    def _with_footer(self, opened: Node) -> Node:
+        if answers_typed_text(opened):
+            return opened
+        return self._keen.until(lambda: self._footer_now(opened), FOOTER_WAIT) or opened
+
+    def _footer_now(self, opened: Node) -> Node | None:
+        shown = self._popup_now(opened)
+        return shown if answers_typed_text(shown) else None
+
     def _settled(self, opened: Node, earlier: frozenset[str]) -> Node:
+        if answers_typed_text(opened):
+            return self._steady(opened)
+        return self._stable(opened, earlier)
+
+    def _steady(self, opened: Node) -> Node:
+        deadline = self._waiter.clock() + RESULT_WAIT
+        latest = opened
+        while self._waiter.clock() < deadline:
+            changed = self._changed_popup(latest)
+            if changed is None:
+                break
+            latest = changed
+        return latest
+
+    def _changed_popup(self, latest: Node) -> Node | None:
+        labels = shown_labels(latest)
+
+        def changed() -> Node | None:
+            shown = self._popup_now(latest)
+            return shown if shown_labels(shown) != labels else None
+
+        return self._keen.until(changed, FOUND_QUIET if labels else NOTHING_FOUND_QUIET)
+
+    def _stable(self, opened: Node, earlier: frozenset[str]) -> Node:
         latest = [opened]
         looks = count(1)
 

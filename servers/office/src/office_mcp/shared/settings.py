@@ -32,6 +32,10 @@ DEFAULT_PERSONA_FILE = Path("~/.config/office-mcp/persona.md")
 DEFAULT_LOCK_FILE = Path("~/Library/Caches/office-mcp/ui.lock")
 DOWNLOADS_FOLDER = Path("~/Downloads")
 HIDDEN_PREFIX = "."
+OUTLOOK_STORE = Path(
+    "~/Library/Group Containers/UBF8T346G9.Office/Outlook/Outlook 15 Profiles/Main Identity"
+    "/HxStore.hxd"
+)
 DEFAULT_SELF_CHAT_THREAD = "48:notes"
 DEFAULT_ACTION_TIMEOUT = 12.0
 DEFAULT_IDLE_SECONDS = 1.5
@@ -74,6 +78,7 @@ class Settings:
     owner_email: str | None
     default_sensitivity: tuple[str, ...] = ()
     upload_dir: Path | None = None
+    local_store: Path | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -140,7 +145,12 @@ class Settings:
                 env_value(env, "DEFAULT_SENSITIVITY"), f"{PREFIX}DEFAULT_SENSITIVITY"
             ),
             upload_dir=parse_upload_dir(env_value(env, "UPLOAD_DIR"), download_dir),
+            local_store=parse_local_store(env_value(env, "LOCAL_STORE"), f"{PREFIX}LOCAL_STORE"),
         )
+
+
+def parse_local_store(value: str | None, name: str) -> Path | None:
+    return OUTLOOK_STORE.expanduser() if parse_bool(value, name, False) else None
 
 
 def env_value(env: Mapping[str, str], suffix: str) -> str | None:
@@ -222,12 +232,14 @@ def parse_allowed_hosts(raw: str | None) -> tuple[str, ...]:
 
 def parse_tool_policy(env: Mapping[str, str]) -> ToolPolicy:
     disabled = parse_names(env_value(env, "DISABLED_TOOLS"))
+    upfront = parse_names(env_value(env, "UPFRONT_TOOLS"))
     if parse_bool(env_value(env, "READ_ONLY"), f"{PREFIX}READ_ONLY", False):
         return ToolPolicy(
             groups=frozenset({ToolGroup.READ}),
             disabled=disabled,
             experimental=frozenset(),
             all_experimental=False,
+            upfront=upfront,
         )
     experimental = parse_names(env_value(env, "EXPERIMENTAL"))
     return ToolPolicy(
@@ -235,6 +247,7 @@ def parse_tool_policy(env: Mapping[str, str]) -> ToolPolicy:
         disabled=disabled,
         experimental=frozenset(name for name in experimental if name.lower() != ALL),
         all_experimental=any(name.lower() == ALL for name in experimental),
+        upfront=upfront,
     )
 
 

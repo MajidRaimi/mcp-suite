@@ -29,6 +29,10 @@ class OutlookUnavailableError(OfficeError):
     pass
 
 
+class LocalStoreError(OfficeError):
+    pass
+
+
 class AccessibilityModeError(OfficeError):
     pass
 

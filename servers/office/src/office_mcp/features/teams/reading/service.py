@@ -13,17 +13,28 @@ from office_mcp.features.teams.chats.listing import ChatLister, ChatListing, Cha
 from office_mcp.features.teams.chats.models import Chat
 from office_mcp.features.teams.chats.service import ChatService
 from office_mcp.features.teams.messages.models import Conversation
+from office_mcp.features.teams.messages.newest import is_behind_list, is_listed_text
 from office_mcp.features.teams.messages.service import ChatRead, MessageService
 from office_mcp.features.teams.reading.unread import UnreadKeeper
 from office_mcp.features.teams.reading.view import ReadScope, ReadScopeFactory
 from office_mcp.features.teams.replies.service import needs_reply
-from office_mcp.features.teams.scoped import Finished, finish_in_scope
+from office_mcp.features.teams.scoped import (
+    Afterwards,
+    Finished,
+    LeavingNotes,
+    answer_in_scope,
+    at_once,
+)
 from office_mcp.features.teams.search.models import SearchResult
 from office_mcp.features.teams.search.service import SearchReader, checked_query
 from office_mcp.shared.runner import Deadline
 from office_mcp.shared.scope import ScopeOptions
 
 RESTORING = ScopeOptions(foreground=False, restore_view=True)
+BEHIND_LIST = (
+    "the chat list shows newer activity than the last message here, so the newest message may be "
+    "missing; read the chat again"
+)
 NO_MESSAGES = "Teams shows no messages in this chat"
 NOTHING_OLDER = "Teams loaded no messages older than {before}"
 
@@ -59,6 +70,15 @@ class TeamsReaders:
     channels: ChannelReader
 
 
+def behind_notes(read: ChatRead, before: str | None) -> tuple[str, ...]:
+    messages = read.conversation.messages
+    if before is not None or not messages:
+        return ()
+    newest, chat = messages[-1], read.conversation.chat
+    behind = is_behind_list(newest.sent_at, chat) and not is_listed_text(newest.text, chat)
+    return (BEHIND_LIST,) if behind else ()
+
+
 def empty_notes(read: ChatRead, before: str | None) -> tuple[str, ...]:
     if read.conversation.messages:
         return ()
@@ -67,11 +87,17 @@ def empty_notes(read: ChatRead, before: str | None) -> tuple[str, ...]:
 
 class TeamsReadingService:
     def __init__(
-        self, readers: TeamsReaders, scope: ReadScopeFactory, today: Callable[[], date]
+        self,
+        readers: TeamsReaders,
+        scope: ReadScopeFactory,
+        today: Callable[[], date],
+        afterwards: Afterwards = at_once,
     ) -> None:
         self._readers = readers
         self._scope = scope
         self._today = today
+        self._afterwards = afterwards
+        self._leaving = LeavingNotes()
 
     def chats(self, unread_only: bool, section: str | None, limit: int) -> list[Chat]:
         return self._run(
@@ -139,14 +165,14 @@ class TeamsReadingService:
         before: str | None,
     ) -> ChatReading:
         read = self._readers.messages.open_and_read(chat, limit, older, deadline, before)
-        notes = empty_notes(read, before)
+        notes = (*empty_notes(read, before), *behind_notes(read, before))
         if not keep_unread:
             return ChatReading(read.conversation, restored_unread=False, notes=notes)
         outcome = self._readers.unread.keep(read)
         return ChatReading(read.conversation, outcome.restored, (*notes, *outcome.notes))
 
     def _run[T](self, work: Callable[[ReadScope], T]) -> Finished[ReadScope, T]:
-        return finish_in_scope(self._scope, RESTORING, work)
+        return answer_in_scope(self._scope, RESTORING, work, self._leaving, self._afterwards)
 
     def _noted[T](
         self,

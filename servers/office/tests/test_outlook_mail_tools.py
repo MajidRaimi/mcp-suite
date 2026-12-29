@@ -156,13 +156,13 @@ def test_tools_return_documented_records() -> None:
     assert people["results"] == [
         {"name": "Alice Example", "email": "alice@example.com", "source": "recent_recipient"}
     ]
-    envelope = {"count", "offset", "truncated", "next_offset", "warnings", "results"}
+    envelope = {"count", "offset", "truncated", "next_offset", "warnings", "results", "source"}
     assert (conversations.pop("filter"), conversations.pop("category")) == (None, None)
     for page in (folders, conversations, needs, follow, people):
         assert set(page) == envelope
         assert page["count"] == len(page["results"])
         assert page["truncated"] is False and page["next_offset"] is None
-    assert set(found) == {"query", "scope", "applied", *envelope}
+    assert set(found) == {"query", "scope", "applied", "searched", *envelope}
 
 
 def many_rows(count: int, preview: str = "Numbers attached") -> list[Node]:

@@ -359,8 +359,8 @@ class Responder:
         if area is None or review is None:
             return
         text = review.draft.body
-        self._gateway.write_text(area, text)
         cleanup.push(CLEAR_MESSAGE, lambda: self._clear(area, text))
+        self._gateway.write_text(area, text)
         written = self._gateway.read_text(area, MESSAGE_PLACEHOLDER)
         self._guard.verify_written(review.draft, written, "")
 
@@ -377,7 +377,7 @@ class Responder:
         return area
 
     def _clear(self, area: Node, text: str) -> None:
-        if self._committed:
+        if self._committed or not self._gateway.read_text(area, MESSAGE_PLACEHOLDER).strip():
             return
         if not self._gateway.clear_text(area, text, MESSAGE_PLACEHOLDER):
             raise TextEntryError("the message typed on the Teams event card could not be removed")

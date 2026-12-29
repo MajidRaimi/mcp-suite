@@ -107,7 +107,11 @@ class Runner:
         lock_timeout: float,
         stale_after: float,
         read_lock_timeout: float = READ_LOCK_TIMEOUT,
+        on_write: Callable[[], None] | None = None,
     ) -> None:
+        self._on_write = on_write or (lambda: None)
+        self._unfinished: list[Callable[[], None]] = []
+        self._finishing: threading.Thread | None = None
         self._lock = lock
         self._clock = clock
         self._lock_timeout = lock_timeout
@@ -125,9 +129,16 @@ class Runner:
         def run(waited: float) -> T:
             if waited > self._stale_after:
                 raise BusyError(stale_message(waited))
-            return work(Deadline.after(self._clock, budget))
+            self._on_write()
+            try:
+                return work(Deadline.after(self._clock, budget))
+            finally:
+                self._on_write()
 
         return self._run(run, self._lock_timeout)
+
+    def note_change(self) -> None:
+        self._on_write()
 
     def unlocked[T](self, work: Callable[[], T]) -> T:
         try:
@@ -141,9 +152,32 @@ class Runner:
             try:
                 return work(waited)
             finally:
-                self._lock.release()
+                self._let_go()
         except OfficeError as error:
             raise ToolError(error_text(error)) from error
+
+    def later(self, finish: Callable[[], None]) -> None:
+        self._unfinished.append(finish)
+
+    def await_finished(self, seconds: float) -> None:
+        finishing = self._finishing
+        if finishing is not None:
+            finishing.join(seconds)
+
+    def _let_go(self) -> None:
+        if self._unfinished:
+            self._finishing = threading.Thread(target=self._finish, name="office-finishing")
+            self._finishing.start()
+        else:
+            self._lock.release()
+
+    def _finish(self) -> None:
+        try:
+            while self._unfinished:
+                self._unfinished.pop()()
+        finally:
+            self._unfinished.clear()
+            self._lock.release()
 
     def _acquire(self, lock_timeout: float) -> float:
         started = self._clock()

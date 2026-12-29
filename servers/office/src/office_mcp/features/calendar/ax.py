@@ -6,6 +6,7 @@ from typing import Protocol
 from office_mcp.features.calendar.forms import PageCloser, event_page
 from office_mcp.features.calendar.grid import area_owner, calendar_area
 from office_mcp.features.calendar.layout import WindowNudge
+from office_mcp.features.calendar.nudge import TextNudge
 from office_mcp.features.calendar.parse import parse_event_title
 from office_mcp.features.calendar.peek import find_peek
 from office_mcp.features.teams.gateway import TeamsGateway
@@ -87,12 +88,14 @@ class AxCalendar:
         waiter: Waiter,
         pages: CalendarAreaReader | None = None,
         window: WindowNudge | None = None,
+        nudge: TextNudge | None = None,
     ) -> None:
         self._teams = teams
         self._text = text
         self._waiter = waiter
         self._pages = pages
         self._window = window
+        self._nudge = nudge
         self._closer = PageCloser(self, waiter)
 
     def snapshot(self) -> Node:
@@ -148,6 +151,12 @@ class AxCalendar:
     def write_text(self, node: Node, text: str) -> None:
         box = self._teams.element(node)
         self._text.set_value(box, text)
+        self._await_text(box, text)
+        if self._nudge is not None:
+            self._nudge.touch(box)
+            self._await_text(box, text)
+
+    def _await_text(self, box: object, text: str) -> None:
         self._waiter.until(lambda: written_exactly(text, self._text.read(box)), TEXT_WAIT)
 
     def read_text(self, node: Node, placeholder: str) -> str:

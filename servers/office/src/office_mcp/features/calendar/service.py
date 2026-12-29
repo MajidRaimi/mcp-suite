@@ -21,10 +21,12 @@ from office_mcp.features.calendar.models import (
     Peek,
     RsvpRequest,
     RsvpResult,
+    sort_key,
 )
 from office_mcp.features.calendar.navigation import CalendarNavigator, CalendarPage
 from office_mcp.features.calendar.pages import EventPages
 from office_mcp.features.calendar.peek import is_own_event, parse_peek
+from office_mcp.features.calendar.recent import RecentWeeks
 from office_mcp.features.calendar.rsvp import Responder, RsvpPolicy
 from office_mcp.shared.drafts import TextGuard
 from office_mcp.shared.errors import (
@@ -82,10 +84,6 @@ def is_owned(peek: Peek, page: EventPage | None, event: CalendarEvent, owner: st
     return bool(owner) and normalize(organizer) == normalize(owner)
 
 
-def sort_key(event: CalendarEvent) -> tuple[str, bool, str, str]:
-    return (event.day.isoformat(), not event.all_day, event.start.isoformat(), event.subject)
-
-
 @dataclass(frozen=True)
 class CalendarDeps:
     gateway: CalendarGateway
@@ -95,6 +93,7 @@ class CalendarDeps:
     zone: tzinfo
     recipients: RecipientGuard
     guard: TextGuard
+    recent: RecentWeeks | None = None
 
 
 class CalendarService:
@@ -102,6 +101,7 @@ class CalendarService:
         self._deps = deps
         self._locations = locations or EventLocations()
         self._cards = EventCards(deps.gateway, deps.waiter)
+        self._recent = deps.recent or RecentWeeks(deps.waiter.clock)
         self._policy = RsvpPolicy(deps.recipients, deps.guard)
 
     def events(
@@ -122,17 +122,20 @@ class CalendarService:
         def work(scope: CalendarScope) -> EventListing:
             navigator = self._navigator(scope, deadline)
             page = navigator.show_week(navigator.open(), query.first)
-            found, notes = self._collect(page), [page.note]
+            found, notes = self._read_page(page), [page.note]
             while page.range.last < query.last:
                 page = navigator.next_week(page)
                 known = {event.id for event in found}
-                found.extend(event for event in self._collect(page) if event.id not in known)
+                found.extend(event for event in self._read_page(page) if event.id not in known)
                 notes.append(page.note)
             chosen = tuple(sorted(filter(query.covers, found), key=sort_key))
             return EventListing(query, chosen, tuple(note for note in notes if note))
 
         listing, warnings = self._reading(work)
         return replace(listing, warnings=(*listing.warnings, *warnings))
+
+    def recent(self, query: EventQuery) -> EventListing | None:
+        return self._recent.answer(query)
 
     def event(self, event: str, deadline: Deadline) -> EventDetails:
         event_id = require_event_id(event)
@@ -195,7 +198,10 @@ class CalendarService:
                 lambda: self._reopen(scope, request.event_id),
             )
             act = responder.rehearse if request.dry_run else responder.respond
-            outcome = act(scope.cleanup, peek, request, review)
+            try:
+                outcome = act(scope.cleanup, peek, request, review)
+            finally:
+                self._recent.clear()
         return RsvpResult(request, outcome, review, scope.focus)
 
     def _navigator(self, scope: CalendarScope, deadline: Deadline) -> CalendarNavigator:
@@ -209,6 +215,12 @@ class CalendarService:
     def _collect(self, page: CalendarPage) -> list[CalendarEvent]:
         events = [event for event, _node in event_buttons(page.root, self._deps.zone)]
         self._locations.remember(events)
+        return events
+
+    def _read_page(self, page: CalendarPage) -> list[CalendarEvent]:
+        events = self._collect(page)
+        if not page.note:
+            self._recent.keep(page.range, events)
         return events
 
     def _reopen(self, scope: CalendarScope, event_id: str) -> Node | None:

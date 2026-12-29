@@ -24,7 +24,7 @@ from office_mcp.features.teams.channels.service import shows_channel
 from office_mcp.features.teams.rail import TeamsApp
 from office_mcp.features.teams.reading.factory import build_teams_reading
 from office_mcp.features.teams.reading.service import TeamsReadingService
-from office_mcp.shared.errors import AmbiguousTargetError, TargetNotFoundError
+from office_mcp.shared.errors import AmbiguousTargetError, TargetNotFoundError, UiTimeoutError
 from office_mcp.shared.node import Node
 
 ATLAS = "19:atlas@thread.tacv2"
@@ -269,6 +269,52 @@ def test_conversation_layout_posts_read_subject_text_and_reply_counts() -> None:
     assert [(reply.author, reply.text) for reply in second.replies] == [("Alex Example", "Thanks")]
 
 
+def general_with(*threads: Node) -> Node:
+    return teams_screen(
+        TeamsApp.TEAMS,
+        tree("General"),
+        conversation_pane(*threads),
+        title="Teams and Channels | Project Atlas | General",
+    )
+
+
+def read_general_that_changes_to(later: Node) -> list[str]:
+    gateway = FakeTeamsGateway([ChannelsDesk(FakeTeamsGateway([])).render()])
+    rig = teams_rig(gateway)
+    clock = rig.app.clock
+
+    def press(node: Node) -> None:
+        if node.handle == rail_handle(TeamsApp.TEAMS):
+            gateway.show(general_with(conversation_threads()[1]))
+            clock.alarms.append((clock() + 0.6, lambda: gateway.show(later)))
+        else:
+            gateway.show(ChannelsDesk(FakeTeamsGateway([])).render())
+
+    gateway.on_press = press
+    service = build_teams_reading(fake_runtime(), rig.driver)
+    posts = service.channel_read("Project Atlas", "General", 20, replies=False).value.posts
+    return [post.author for post in posts]
+
+
+def test_posts_that_arrive_after_the_channel_opened_are_awaited() -> None:
+    assert read_general_that_changes_to(general_with(*conversation_threads())) == [
+        "Jane Doe",
+        "Omar Haddad",
+    ]
+
+
+def test_posts_of_another_channel_are_never_read_as_the_asked_channel() -> None:
+    stranger = conversation_post(
+        "1790000900000", "Carol Sample", "October 20, 2026 9:00 AM", "", "Lunch plans"
+    )
+    other = conversation_post(
+        "1790000950000", "Dan Example", "October 20, 2026 9:05 AM", "", "Good idea"
+    )
+
+    with pytest.raises(UiTimeoutError, match="nothing was read"):
+        read_general_that_changes_to(general_with(stranger, other))
+
+
 def test_conversation_layout_counts_as_an_open_channel() -> None:
     root = teams_screen(
         TeamsApp.TEAMS,
@@ -279,3 +325,32 @@ def test_conversation_layout_counts_as_an_open_channel() -> None:
     row = next(row for row in parse_channels(root) if row.channel.channel == "General")
 
     assert shows_channel(root, row)
+
+
+@pytest.mark.parametrize(("delay", "answered"), [(0.5, True), (1.5, True), (60.0, False)])
+def test_posts_of_the_channel_before_are_never_returned(delay: float, answered: bool) -> None:
+    def screen(channel: str, *threads: Node) -> Node:
+        title = f"Teams and Channels | Project Atlas | {channel}"
+        return teams_screen(TeamsApp.TEAMS, tree(channel), conversation_pane(*threads), title=title)
+
+    lunch = conversation_post(
+        "1790000900000", "Carol Example", "October 20, 2026 9:00 AM", "", "Lunch"
+    )
+    gateway = FakeTeamsGateway([screen("General", *conversation_threads())])
+    rig = teams_rig(gateway)
+    clock = rig.app.clock
+
+    def press(node: Node) -> None:
+        if node.handle == "channel:Budget":
+            gateway.show(screen("Budget", *conversation_threads()))
+            clock.alarms.append((clock() + delay, lambda: gateway.show(screen("Budget", lunch))))
+
+    gateway.on_press = press
+    reading = build_teams_reading(fake_runtime(), rig.driver)
+
+    if answered:
+        found = reading.channel_read("Project Atlas", "Budget", 20, replies=False)
+        assert [post.author for post in found.value.posts] == ["Carol Example"]
+    else:
+        with pytest.raises(UiTimeoutError, match="another channel"):
+            reading.channel_read("Project Atlas", "Budget", 20, replies=False)

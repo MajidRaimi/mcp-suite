@@ -17,6 +17,7 @@ from office_mcp.features.teams.header import open_thread_id
 from office_mcp.features.teams.looks import FRESH_SECONDS, ActionLog, SharedLooks, grafted
 from office_mcp.features.teams.messages.parse import message_pane, shown_message_ids
 from office_mcp.features.teams.reading.factory import build_teams_reading
+from office_mcp.features.teams.reading.service import BEHIND_LIST
 from office_mcp.shared.ax import ENHANCED_INTERFACE
 from office_mcp.shared.node import Node
 from office_mcp.shared.scope import ScopeOptions
@@ -148,7 +149,7 @@ def test_a_read_and_the_way_back_need_few_looks_and_end_on_the_first_chat() -> N
     done = reading.read(BOB, 5, 0, keep_unread=False)
 
     assert [item.id for item in done.conversation.messages] == [IDS[BOB]]
-    assert done.notes == ()
+    assert done.notes == (BEHIND_LIST,)
     assert teams.shown == ALICE
     assert teams.gateway.pressed == [BOB, ALICE]
     assert teams.gateway.snapshots <= READ_LIMIT

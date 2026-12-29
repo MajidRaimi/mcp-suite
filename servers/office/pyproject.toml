@@ -1,6 +1,6 @@
 [project]
 name = "office-mcp"
-version = "0.2.0"
+version = "0.2.1"
 description = "MCP server that works with the signed-in Outlook and Teams apps on a Mac through the accessibility API"
 readme = "README.md"
 license = "MIT"
@@ -14,6 +14,7 @@ dependencies = [
     "pyobjc-framework-ApplicationServices>=11; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa>=11; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz>=11; sys_platform == 'darwin'",
+    "lz4>=4.4",
     "regex>=2024.11.6",
 ]
 

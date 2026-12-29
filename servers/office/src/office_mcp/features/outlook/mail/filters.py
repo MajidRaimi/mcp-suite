@@ -18,6 +18,7 @@ WORDS_ONLY = "Outlook did not apply the filter, so these results are for the wor
 class AppliedBy(StrEnum):
     OUTLOOK = "outlook"
     CHECKED = "outlook, checked on every result"
+    STORE = "checked on every mail kept on this Mac"
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,9 @@ class SearchFilters:
             **{name: AppliedBy.OUTLOOK for name, value in by_outlook.items() if value},
             **{name: AppliedBy.CHECKED for name, value in checked.items() if value is not None},
         }
+
+    def applied_here(self) -> dict[str, AppliedBy]:
+        return dict.fromkeys(self.applied(), AppliedBy.STORE)
 
     def typed(self, query: str) -> str:
         if self.since is not None and self.until is not None and self.since > self.until:
