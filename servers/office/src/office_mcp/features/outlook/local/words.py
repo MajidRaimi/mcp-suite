@@ -7,8 +7,12 @@ from html import unescape
 
 from office_mcp.shared.text import ARABIC_FOLDS
 
-SILENT_PARTS = re.compile(r"<(script|style|head|title)\b.*?</\1\s*>|<!--.*?-->", re.I | re.S)
-TAGS = re.compile(r"<[^>]*>")
+SILENT_START = re.compile(r"<(script|style|head|title)\b|<!--", re.I)
+SILENT_ENDS = {
+    name: re.compile(rf"</{name}[^<>]*>", re.I) for name in ("script", "style", "head", "title")
+}
+COMMENT_END = re.compile("-->")
+TAGS = re.compile(r"<[^<>]*>")
 MARKS = re.compile(
     "[\u0300-\u036f\u0610-\u061a\u064b-\u065f\u0670\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
 )
@@ -17,8 +21,8 @@ PIECES = re.compile(r'"([^"]*)"|(\S+)')
 OPERATORS = re.compile(
     r"(?<!\S)[A-Za-z]+:(?!//)\S|[()]|(?<!\S)(?:AND|OR|NOT|NEAR)(?!\S)|\*|(?<!\S)-\S"
 )
-MAX_CONTENT = 200_000
-MAX_WORDS = 40_000
+MAX_CONTENT = 2_000_000
+MAX_WORDS = 400_000
 
 
 def fold(text: str) -> str:
@@ -28,8 +32,25 @@ def fold(text: str) -> str:
 
 
 def content_words(html: str) -> str:
-    visible = TAGS.sub(" ", SILENT_PARTS.sub(" ", html[:MAX_CONTENT]))
+    visible = TAGS.sub(" ", without_silent_parts(html[:MAX_CONTENT]))
     return fold(unescape(visible)[:MAX_WORDS])
+
+
+def without_silent_parts(html: str) -> str:
+    kept: list[str] = []
+    at = 0
+    unclosed: set[str] = set()
+    for start in SILENT_START.finditer(html):
+        name = (start[1] or "").casefold()
+        if start.start() < at or name in unclosed:
+            continue
+        end = SILENT_ENDS.get(name, COMMENT_END).search(html, start.end())
+        if end is None:
+            unclosed.add(name)
+            continue
+        kept.append(html[at : start.start()])
+        at = end.end()
+    return " ".join([*kept, html[at:]])
 
 
 def uses_operators(query: str) -> bool:

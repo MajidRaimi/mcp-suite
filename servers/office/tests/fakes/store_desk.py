@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from fakes.store import Obj
 from fakes.store_calendar import Booking, calendar_store
 from fakes.store_mail import (
     Mail,
@@ -97,8 +99,11 @@ def desk(
     return Desk(mail, store, registry, settling)
 
 
-def local_calendar(folder: Path, *bookings: Booking) -> LocalCalendar:
-    path = calendar_store(folder, *bookings).save()
+def local_calendar(folder: Path, *bookings: Booking, extra: Sequence[Obj] = ()) -> LocalCalendar:
+    builder = calendar_store(folder, *bookings)
+    for item in extra:
+        builder.add(item)
+    path = builder.save()
     tables = event_tables()
     index = StoreIndex(StoreFile(path, lz4_inflater()), tables.all)
     store = LocalStore(index, lambda: StoreHealth(True))

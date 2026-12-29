@@ -5,7 +5,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from fakes.store_calendar import Booking, Person
+from fakes.store_calendar import Booking, Person, calendar_object
 from fakes.store_desk import TODAY, local_calendar
 
 from office_mcp.features.calendar.local.service import LocalCalendar
@@ -178,3 +178,33 @@ def test_an_invitation_is_described_by_its_next_occurrence(tmp_path: Path) -> No
     assert first == "Mon 16/11/2026, 09:00 (30 minutes) at Room 4"
     assert second == "Mon 23/11/2026, 09:00 (60 minutes)"
     assert calendar.invitation("unknown", NINE) == ""
+
+
+def test_events_of_other_calendars_are_left_out(tmp_path: Path) -> None:
+    calendar = local_calendar(
+        tmp_path, Booking(1, "Mine", NINE), Booking(2, "National day", NINE, calendar=91)
+    )
+
+    assert [event.subject for event in listed(calendar, asked()).events] == ["Mine"]
+
+
+def test_two_own_calendars_are_left_to_teams(tmp_path: Path) -> None:
+    second = calendar_object(95, "Second")
+
+    assert (
+        local_calendar(tmp_path, Booking(1, "Mine", NINE), extra=(second,)).listing(asked()) is None
+    )
+
+
+def test_an_event_whose_details_are_missing_is_left_to_teams(tmp_path: Path) -> None:
+    calendar = local_calendar(tmp_path, Booking(1, "Budget", NINE, detailed=False))
+    event = listed(calendar, asked()).events[0]
+
+    assert calendar.event(event.id) is None
+
+
+def test_a_people_list_that_cannot_be_read_is_left_to_teams(tmp_path: Path) -> None:
+    calendar = local_calendar(tmp_path, Booking(1, "Budget", NINE, counted=5000))
+    event = listed(calendar, asked()).events[0]
+
+    assert calendar.event(event.id) is None

@@ -8,9 +8,13 @@ from functools import cached_property
 
 from office_mcp.features.outlook.listing import (
     SNOOZED,
+    clean,
+    digest,
     fingerprint,
     label_date,
     row_flags,
+    split_flags,
+    split_status,
     summaries_apart,
 )
 from office_mcp.features.outlook.local.folders import FolderTree, folder_tree
@@ -36,6 +40,7 @@ MEETING_REQUEST = "IPM.Schedule.Meeting.Request"
 INVITATION = "Invitation"
 NOT_COUNTED_AS_NEWER = frozenset({FolderType.DELETED, FolderType.DRAFTS})
 NAMES_SEPARATOR = ", "
+ZERO_WIDTH_SPACE = "\u200b"
 
 Describe = Callable[[str, datetime | None], str]
 
@@ -125,8 +130,30 @@ class Mailbox:
                 found[message.summary.key].append(message)
         return found
 
+    @cached_property
+    def _shared_keys(self) -> frozenset[str]:
+        owners: dict[str, set[int]] = defaultdict(set)
+        for place in self._lists:
+            for row in self.rows(place):
+                owners[row.summary.key].add(row.header.message)
+        for key, messages in self._messages.items():
+            owners[key].update(message.header.message for message in messages)
+        return frozenset(key for key, found in owners.items() if len(found) > 1)
+
+    @cached_property
+    def _by_own_key(self) -> dict[str, MailRow]:
+        return {
+            message_key(message): message
+            for key in self._shared_keys
+            for message in self._messages.get(key, ())
+        }
+
     def prepare(self) -> int:
-        return len(self._row_of)
+        return len(self._by_own_key)
+
+    def own_key(self, message: MailRow) -> str:
+        key = message.summary.key
+        return message_key(message) if key in self._shared_keys else key
 
     def row_of(self, detail: Detail) -> MailRow | None:
         return self._row_of.get((detail.conversation, detail.folder))
@@ -147,7 +174,8 @@ class Mailbox:
     def place(self, folder: StoredFolder, tab: FocusedTab) -> MailList | None:
         found = self.places(folder)
         if len(found) == 1 and found[0].tab is None:
-            return found[0]
+            hidden = tab is FocusedTab.OTHER and folder.type == FolderType.INBOX
+            return None if hidden else found[0]
         return next((place for place in found if place.tab is tab), None)
 
     def rows(self, place: MailList) -> tuple[MailRow, ...]:
@@ -159,7 +187,8 @@ class Mailbox:
         return [row for place in places for row in self.rows(place) if row.summary.key == key]
 
     def find_message(self, key: str) -> list[MailRow]:
-        return self._messages.get(key, [])
+        named = self._by_own_key.get(key)
+        return [named] if named is not None else self._messages.get(key, [])
 
     @property
     def all_places(self) -> list[MailList]:
@@ -178,7 +207,7 @@ class Mailbox:
                 continue
             found.append(
                 OtherMail(
-                    key=message.summary.key,
+                    key=self.own_key(message),
                     sender=detail.sender_name or detail.sender_address,
                     sent=detail.sent.astimezone(self._zone).isoformat(timespec="minutes"),
                     preview=message.summary.preview,
@@ -270,11 +299,11 @@ class Mailbox:
     def _summary(
         self, header: Header, shown_at: datetime, group: str, index: int, place: MailList
     ) -> Summary:
-        title = NAMES_SEPARATOR.join(part for part in (*header.names, header.subject) if part)
+        title = shown_title((*header.names, header.subject))
         label = time_label(shown_at, self._today)
-        preview = header.preview.rstrip(", ").strip() or NO_PREVIEW
+        preview = shown_preview(header.preview) or NO_PREVIEW
         messages = self._message_count(header)
-        flags = header_flags(header, alone=messages == 1)
+        flags = header_flags(header, alone=messages == 1 and header.unread <= 1)
         booleans = row_flags(flags)
         return Summary(
             key=fingerprint(title, label, preview),
@@ -310,6 +339,20 @@ class Mailbox:
         if self._invitation is None or not header.invite:
             return INVITATION
         return self._invitation(header.invite, header.received) or INVITATION
+
+
+def message_key(message: MailRow) -> str:
+    return digest(f"{message.summary.key}\nmessage {message.header.message}")
+
+
+def shown_title(parts: Iterable[str]) -> str:
+    joined = NAMES_SEPARATOR.join(part for part in parts if part)
+    return split_flags(joined.replace(ZERO_WIDTH_SPACE, ""))[-1]
+
+
+def shown_preview(text: str) -> str:
+    _, rest = split_status(text.replace(ZERO_WIDTH_SPACE, "").strip())
+    return clean(rest).rstrip(", ").strip()
 
 
 def is_newer(detail: Detail, header: Header) -> bool:

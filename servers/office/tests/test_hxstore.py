@@ -197,20 +197,38 @@ def test_a_directory_torn_for_a_moment_is_bridged_but_not_for_long(builder: Stor
             torn_refresh()
 
 
-def test_damaged_block_is_left_out_and_read_when_it_is_whole(builder: StoreBuilder) -> None:
+def damaged(raw: bytes) -> bytes:
+    return raw[:-1] + bytes([raw[-1] ^ 0xFF])
+
+
+def test_a_damaged_current_block_stops_answers_until_it_is_whole(builder: StoreBuilder) -> None:
     builder.add(note(7, "fine"))
     torn = builder.add(note(8, "torn"))
     whole = builder.blocks[torn]
-    builder.blocks[torn] = whole[:-1] + bytes([whole[-1] ^ 0xFF])
+    builder.blocks[torn] = damaged(whole)
     index, table = notes_index(builder.save())
-    index.refresh()
-    early = table.get(8)
+    with pytest.raises(LocalStoreError, match="could not be read"):
+        index.refresh()
+    assert not index.ready
 
     builder.blocks[torn] = whole
     rewrite(builder)
     index.refresh()
 
-    assert (early, table.get(7), table.get(8)) == (None, "fine", "torn")
+    assert (table.get(7), table.get(8)) == ("fine", "torn")
+
+
+def test_damage_in_a_block_that_is_not_listed_yet_is_left_out(builder: StoreBuilder) -> None:
+    builder.add(note(7, "fine"))
+    index, table = notes_index(builder.save())
+    index.refresh()
+    torn = builder.add(note(8, "torn"), listed=False)
+    builder.blocks[torn] = damaged(builder.blocks[torn])
+    rewrite(builder)
+
+    index.refresh()
+
+    assert (table.get(7), table.get(8)) == ("fine", None)
 
 
 def test_unknown_layout_is_refused_for_good(builder: StoreBuilder) -> None:

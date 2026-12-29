@@ -103,7 +103,7 @@ class Letters:
         return replace(paged, other_mails=tuple(others[:MAX_OTHER_MAILS]))
 
     def _is_empty(self, message: int, detail: Detail | None) -> bool:
-        return detail is not None and not detail.preview and self._bodies.has(message)
+        return detail is not None and not detail.preview and self._bodies.is_empty(message)
 
     def _fields(self, message: int) -> dict[str, list[Person]]:
         detail = self._tables.details.get(message)

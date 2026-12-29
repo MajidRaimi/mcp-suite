@@ -9,8 +9,10 @@ from pathlib import Path
 from fakes.store import Obj, StoreBuilder
 from office_mcp.features.calendar.local.layout import TAGS, Kind
 
+OWN_CALENDAR = 90
 ALL_DAY = 1 << 3
 ONLINE = 1 << 4
+OWNER = "majid@example.com"
 
 
 def short(text: str) -> bytes:
@@ -47,9 +49,12 @@ class Booking:
     notes: str = ""
     people: Sequence[Person] = ()
     changed: int = 1
+    calendar: int = OWN_CALENDAR
+    detailed: bool = True
+    counted: int | None = None
 
     def objects(self) -> list[Obj]:
-        invitees = struct.pack("<I", len(self.people))
+        invitees = struct.pack("<I", len(self.people) if self.counted is None else self.counted)
         invitees += b"".join(person.encoded() for person in self.people)
         notes = self.notes.encode()
         event = Obj(
@@ -58,6 +63,7 @@ class Booking:
             self.key,
             words={
                 180: self.key + 5000,
+                224: self.calendar,
                 288: self.changed,
                 816: self.show_as,
                 904: self.type,
@@ -82,11 +88,18 @@ class Booking:
             texts={700: self.link},
             blobs={600: notes + b"\0"} if notes else {},
         )
-        return [event, detail]
+        return [event, detail] if self.detailed else [event]
+
+
+def calendar_object(key: int, name: str, rights: str = "7F", owner: str = OWNER) -> Obj:
+    texts = {780: name, 796: rights, 880: owner}
+    return Obj(Kind.CALENDAR, TAGS[Kind.CALENDAR], key, texts=texts)
 
 
 def calendar_store(folder: Path, *bookings: Booking) -> StoreBuilder:
     builder = StoreBuilder(folder / "HxStore.hxd")
+    builder.add(calendar_object(OWN_CALENDAR, "Calendar"))
+    builder.add(calendar_object(OWN_CALENDAR + 1, "Holidays", rights="BF"))
     for booking in bookings:
         builder.add(*booking.objects())
     return builder

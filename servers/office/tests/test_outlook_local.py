@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fakes.store_desk import desk
+from fakes.store_desk import TODAY, desk
 from fakes.store_mail import (
     DELETED,
     DRAFTS,
@@ -17,7 +17,8 @@ from fakes.store_mail import (
     riyadh,
 )
 
-from office_mcp.features.outlook.listing import fingerprint
+from office_mcp.features.outlook.listing import fingerprint, parse_summary
+from office_mcp.features.outlook.local.words import content_words
 from office_mcp.features.outlook.mail.search import SearchArea
 from office_mcp.features.outlook.models import Source
 from office_mcp.features.outlook.rows import FolderLocator, SearchLocator, SearchScope
@@ -279,3 +280,132 @@ def test_a_mail_far_down_the_list_is_found_through_a_search_in_outlook(tmp_path:
     assert office.registry.locate(rows[-1].key) == SearchLocator(
         'subject:"Old plan" received:2026-11-02..2026-11-02', SearchScope.MAILBOX
     )
+
+
+@pytest.mark.parametrize(
+    ("subject", "preview"),
+    [
+        ("Invoice of 10,000 SAR", "Please  see , below,"),
+        ("Plan A,B and C", "Hello\u200b there"),
+        ("Budget\u200b", "Total, 5,000 "),
+    ],
+)
+def test_keys_follow_the_way_the_window_text_is_cleaned(
+    tmp_path: Path, subject: str, preview: str
+) -> None:
+    office = desk(tmp_path, Mail(11, subject, riyadh(16, 14, 5), preview=preview))
+    window = parse_summary(f"Omar Example, {subject},  14:05, {preview}", 1, "Today", TODAY)
+
+    row = office.rows()[0]
+
+    assert window is not None
+    assert (row.key, row.title, row.preview) == (window.key, window.title, window.preview)
+
+
+def test_an_older_mail_that_looks_like_the_newest_opens_its_own_text(tmp_path: Path) -> None:
+    def approved(key: int, hour: int, sender: str, body: str, row: bool) -> Mail:
+        return Mail(
+            key,
+            "RE: Plan",
+            riyadh(14, hour),
+            sender=sender,
+            preview="Approved",
+            body=body,
+            conversation=77,
+            row=row,
+            count=2,
+        )
+
+    mails = (
+        approved(11, 9, "Sara", "<p>Approved but only 10k</p>", False),
+        approved(12, 10, "Omar", "<p>Approved all 50k</p>", True),
+    )
+    office = desk(tmp_path, *mails)
+
+    row = office.rows()[0]
+    email = office.read(row)
+    older = email.other_mails[0].key
+    opened = office.mail.read(older, None, PanePage())
+    found = office.search("10k")
+
+    assert email.body == "Approved all 50k"
+    assert older != row.key
+    assert opened is not None and opened[0].body == "Approved but only 10k"
+    assert found is not None and found[0].thread[0].endswith(f"key {older}")
+
+
+def test_the_folder_that_was_asked_for_wins_over_the_last_one_shown(tmp_path: Path) -> None:
+    office = desk(
+        tmp_path,
+        Mail(11, "Daily", riyadh(15), folder=PROJECTS, body="<p>A</p>"),
+        Mail(12, "Daily", riyadh(15), folder=DELETED, body="<p>B</p>"),
+        Mail(13, "In", riyadh(16)),
+    )
+    key = office.rows("Projects")[0].key
+    assert office.rows("Deleted Items")[0].key == key
+
+    bodies = [
+        found[0].body
+        for folder in ("Projects", "Deleted Items", None)
+        if (found := office.mail.read(key, folder, PanePage())) is not None
+    ]
+
+    assert bodies == ["A", "B", "B"]
+
+
+def test_two_copies_of_a_mail_get_their_own_keys_in_a_search(tmp_path: Path) -> None:
+    office = desk(
+        tmp_path,
+        Mail(11, "Atlas", riyadh(16), body="<p>In</p>"),
+        Mail(12, "Atlas", riyadh(16), folder=SENT, body="<p>Out</p>"),
+    )
+
+    found = office.search("atlas")
+
+    assert found is not None
+    assert len({row.key for row in found}) == 2
+    assert {row.folder: office.read(row).body for row in found} == {"Inbox": "In", "Sent": "Out"}
+    assert [office.registry.locate(row.key) is None for row in found] == [False, True]
+
+
+def test_older_pages_are_left_to_outlook_and_a_short_list_says_so(tmp_path: Path) -> None:
+    office = desk(tmp_path, Mail(11, "Budget", riyadh(10)))
+
+    listed = office.mail.listing(ListRequest("Inbox", days=300))
+
+    assert office.mail.listing(ListRequest("Inbox", days=300, load_more=2)) is None
+    assert listed is not None and "2026-11-10" in listed[1][0]
+    assert office.mail.listing(ListRequest("Inbox", days=3)) is not None
+
+
+def test_drafts_are_never_read_or_searched_here(tmp_path: Path) -> None:
+    draft = Mail(11, "Budget", riyadh(16), folder=DRAFTS)
+    office = desk(tmp_path, draft, Mail(12, "Other", riyadh(16)))
+    key = fingerprint("Omar Example, Budget", "09:00", "Please see below")
+
+    assert office.mail.read(key, "Drafts", PanePage()) is None
+    assert office.search("budget", area=SearchArea.FOLDER, folder="Drafts") is None
+
+
+def test_an_inbox_without_other_mail_is_not_shown_as_other(tmp_path: Path) -> None:
+    office = desk(tmp_path, Mail(11, "Budget", riyadh(16)))
+
+    assert office.mail.listing(ListRequest("Inbox", view=MailView.OTHER)) is None
+
+
+def test_an_empty_quotation_is_left_to_outlook(tmp_path: Path) -> None:
+    assert desk(tmp_path, Mail(11, "Budget", riyadh(16))).search('""') is None
+
+
+def test_a_body_file_that_is_missing_is_not_an_empty_mail(tmp_path: Path) -> None:
+    office = desk(tmp_path, extra=Mail(11, "Budget", riyadh(16), preview="", body="<p>x</p>"))
+    (tmp_path / "Files" / "S0" / "1" / "body.dat").unlink()
+
+    assert office.mail.read(office.rows()[0].key, None, PanePage()) is None
+
+
+def test_silent_parts_and_unclosed_marks_of_a_mail() -> None:
+    html = "<style>a{}</style><p>One<!-- no --> two</p><STYLE x>b</STYLE ><title>t</title>three"
+
+    assert content_words(html) == "one two three"
+    assert content_words("<!-- open " * 20_000 + "<" * 20_000 + "end").endswith("end")

@@ -136,6 +136,9 @@ class Runner:
 
         return self._run(run, self._lock_timeout)
 
+    def note_change(self) -> None:
+        self._on_write()
+
     def unlocked[T](self, work: Callable[[], T]) -> T:
         try:
             return work()

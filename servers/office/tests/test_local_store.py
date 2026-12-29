@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -9,6 +9,7 @@ from fakes.clock import FakeClock
 from fakes.lock import MemoryUiLock
 from fakes.store import Obj, StoreBuilder
 
+from office_mcp.features.calendar.models import DateRange, EventQuery
 from office_mcp.features.calendar.recent import RecentWeeks
 from office_mcp.shared.changes import ChangeStamp, Settling
 from office_mcp.shared.errors import OutlookUnavailableError
@@ -172,3 +173,45 @@ def test_an_unexpected_failure_falls_back_and_is_logged(
     assert "does not understand" in store.problem
     assert store.answer(broken, calm(tmp_path)) is None
     assert "odd content" in caplog.text
+
+
+def test_a_store_older_than_the_last_change_does_not_answer(tmp_path: Path) -> None:
+    clock = Moments(datetime.now(UTC).timestamp() + 5)
+    settling = Settling(ChangeStamp(tmp_path / "changed", clock), 4.0, seen_within=60.0)
+    store = local_store(tmp_path)
+    store.refresh()
+
+    settling.stamp.mark()
+    clock.now += 10
+    unseen = store.answer(lambda _: 1, settling)
+    clock.now += 60
+
+    assert unseen is None
+    assert store.answer(lambda _: 1, settling) == (1, ())
+
+
+def test_an_unknown_layout_is_named_as_the_problem(tmp_path: Path) -> None:
+    builder = StoreBuilder(tmp_path / "HxStore.hxd")
+    builder.add(Obj(0x4F, 0x208, 7))
+    table = Table(0x4F, 0x200, lambda item: item.key, object_key)
+    index = StoreIndex(StoreFile(builder.save(), lz4_inflater()), [table])
+    store = LocalStore(index, lambda: StoreHealth(True))
+    store.refresh()
+
+    assert store.answer(lambda _: 1, calm(tmp_path)) is None
+    assert "layout" in store.problem
+
+
+def test_weeks_read_before_a_change_elsewhere_are_forgotten() -> None:
+    clock = FakeClock()
+    changed: list[float | None] = [None]
+    weeks = RecentWeeks(clock, changed_ago=lambda: changed[0])
+    query = EventQuery(date(2026, 11, 16), 1, False, 10)
+    weeks.keep(DateRange(date(2026, 11, 15), date(2026, 11, 21)), [])
+    clock.sleep(10)
+    before = weeks.answer(query)
+
+    changed[0] = 3.0
+
+    assert before is not None
+    assert weeks.answer(query) is None

@@ -56,6 +56,9 @@ class Listed:
     def known(self) -> bool:
         return self._version is not None and self._missed <= MAX_MISSED
 
+    def lists(self, ref: BlockRef) -> bool:
+        return ref in self._listed
+
     def current(self, refs: set[BlockRef], directory: Directory | None) -> set[BlockRef]:
         if directory is None:
             self._missed += 1
@@ -94,6 +97,10 @@ class StoreIndex:
         return self._stamp is not None and self._listed.known and not self._unknown
 
     @property
+    def refusal(self) -> str:
+        return UNKNOWN_LAYOUT if self._unknown else ""
+
+    @property
     def written_at(self) -> datetime | None:
         if self._stamp is None:
             return None
@@ -121,18 +128,22 @@ class StoreIndex:
             if stamp == self._stamp and self._listed.known:
                 return
             refs = self._blocks.refs()
-            self._take(self._listed.current(refs, self._blocks.directory()))
-            self._stamp = stamp
+            whole = self._take(self._listed.current(refs, self._blocks.directory()))
+            self._stamp = stamp if whole else None
         if not self._listed.known:
             raise LocalStoreError(NOT_LISTED)
+        if self._stamp is None:
+            raise LocalStoreError(TOO_DAMAGED)
 
-    def _take(self, refs: set[BlockRef]) -> None:
+    def _take(self, refs: set[BlockRef]) -> bool:
         added = [ref for ref in refs if ref not in self._held]
         gone = [ref for ref in self._held if ref not in refs]
         damaged = 0
+        whole = True
         for ref, payload in self._blocks.payloads(added):
             if payload is None:
                 damaged += 1
+                whole = whole and not self._listed.lists(ref)
                 continue
             self._held[ref] = self._hold(ref, payload)
         for ref in gone:
@@ -142,6 +153,7 @@ class StoreIndex:
             self.revision += 1
         if damaged > max(MIN_DAMAGED, len(refs) * MAX_DAMAGED_SHARE):
             raise LocalStoreError(TOO_DAMAGED)
+        return whole
 
     def _hold(self, ref: BlockRef, payload: bytes) -> tuple[Held, ...]:
         held: list[Held] = []

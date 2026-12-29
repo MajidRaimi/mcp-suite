@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, tzinfo
+from datetime import date, timedelta, tzinfo
 from itertools import groupby
 
 from office_mcp.features.outlook.listing import has_twins, same_place
@@ -14,9 +14,10 @@ from office_mcp.features.outlook.local.mailbox import (
     Mailbox,
     MailList,
     MailRow,
+    message_key,
     open_mailbox,
 )
-from office_mcp.features.outlook.local.search import MailSearch, question, shown
+from office_mcp.features.outlook.local.search import MailSearch, Match, question, shown
 from office_mcp.features.outlook.local.texts import BodyTexts
 from office_mcp.features.outlook.local.words import uses_operators
 from office_mcp.features.outlook.mail.filters import SearchFilters
@@ -45,6 +46,7 @@ from office_mcp.shared.node import Node
 
 HANDED_OUT = 2000
 ROWS_IN_REACH = 40
+LOAD_OLDER = "pass load_more to have Outlook load older mail"
 NO_NODE = Node(role="")
 NOT_SEARCHED = frozenset({FolderType.DRAFTS})
 
@@ -110,12 +112,13 @@ class LocalMail:
         self._letters.index(revision)
 
     def listing(self, request: ListRequest) -> tuple[Listing, Warnings] | None:
-        if request.only is not None or not request.folder:
+        if request.only is not None or not request.folder or request.load_more:
             return None
-        tab = self._shown_tab() if request.view is MailView.CURRENT else None
-        return self._store.answer(
-            lambda revision: self._list(revision, request, tab), self._settling
-        )
+        answer = self._store.answer(lambda revision: self._list(revision, request), self._settling)
+        if answer is None:
+            return None
+        (listing, notes), warnings = answer
+        return listing, (*warnings, *notes)
 
     def read(self, ref: str, folder: str | None, page: PanePage) -> tuple[Email, Warnings] | None:
         if not is_key(ref):
@@ -133,6 +136,9 @@ class LocalMail:
             return None
         if area in FOLDER_AREAS and not folder:
             return None
+        asked = question(query, request.filters)
+        if query.strip() and not asked.words:
+            return None
         request.filters.typed(query)
 
         def work(revision: int) -> SearchResult | None:
@@ -141,34 +147,33 @@ class LocalMail:
             if mailbox is None or not folders:
                 return None
             self._letters.index(revision)
+            self._texts.update()
             search = MailSearch(
                 mailbox, self._letters.people, self._letters.files, self._texts.of, self._zone
             )
-            found = search.results(
-                self._tables.details.records(), folders, question(query, request.filters)
-            )
+            found = search.results(self._tables.details.records(), folders, asked)
             if not found:
                 return None
             end = request.offset + request.limit
-            matches = found[request.offset : end]
-            page = tuple(shown(match, at) for at, match in enumerate(matches, request.offset + 1))
-            self._remember([match.row for match in matches])
-            for match in matches:
-                found_mail = match.message.summary
-                self._handed_out.note(found_mail.key, FolderLocator(found_mail.folder))
+            keys = keys_apart(found)
+            matches = list(zip(found, keys, strict=True))[request.offset : end]
+            page = tuple(
+                shown(match, at, key, mailbox.own_key(match.message))
+                for at, (match, key) in enumerate(matches, request.offset + 1)
+            )
+            self._remember([match.row for match, key in matches if key == match.row.summary.key])
             applied = request.filters.applied_here()
             return SearchResult(query, area, page, request.offset, len(found) > end, applied)
 
         return self._store.answer(work, self._settling)
 
-    def _list(
-        self, revision: int, request: ListRequest, shown: FocusedTab | None
-    ) -> Listing | None:
+    def _list(self, revision: int, request: ListRequest) -> tuple[Listing, Warnings] | None:
         mailbox = self._mailbox(revision)
         folder = mailbox.tree.named(request.folder or "") if mailbox is not None else None
         if mailbox is None or folder is None or folder.type == FolderType.DRAFTS:
             return None
-        places = asked_places(mailbox, folder, request.view, shown)
+        tab = self._shown_tab() if request.view is MailView.CURRENT else None
+        places = asked_places(mailbox, folder, request.view, tab)
         if not places:
             return None
         groups = [self._kept(mailbox, place, request) for place in places]
@@ -181,7 +186,9 @@ class LocalMail:
             for row in mailbox.rows(place)
         }
         self._remember([shown_rows[item.view, item.key] for item in page])
-        return Listing(tuple(page), request.offset, end is not None and len(found) > end)
+        listing = Listing(tuple(page), request.offset, end is not None and len(found) > end)
+        oldest = min((row.summary.date or "" for row in shown_rows.values()), default="")
+        return listing, coverage_note(oldest, request.days, self._today())
 
     def _kept(self, mailbox: Mailbox, place: MailList, request: ListRequest) -> list[Summary]:
         today = self._today()
@@ -192,13 +199,10 @@ class LocalMail:
     def _read(self, revision: int, ref: str, folder: str | None, page: PanePage) -> Email | None:
         mailbox = self._mailbox(revision)
         row = self._find(mailbox, ref, folder) if mailbox is not None else None
-        if mailbox is None or row is None:
+        if mailbox is None or row is None or row.place.folder.type == FolderType.DRAFTS:
             return None
         self._letters.index(revision)
-        email = self._letters.email(mailbox, row, page, self._today())
-        for other in email.other_mails if email is not None else ():
-            self._handed_out.note(other.key, FolderLocator(other.folder))
-        return email
+        return self._letters.email(mailbox, row, page, self._today())
 
     def _find(self, mailbox: Mailbox, ref: str, folder: str | None) -> MailRow | None:
         for places in self._likely_places(mailbox, ref, folder):
@@ -206,15 +210,16 @@ class LocalMail:
             if found:
                 return only_message(found)
         found = mailbox.find_message(ref)
-        known = self._handed_out.place(ref)
-        place = known.folder if known is not None else folder
-        here = [row for row in found if place and same_place(row.summary.folder, place)]
+        here = [row for row in found if folder and same_place(row.summary.folder, folder)]
         return only_message(here or found)
 
     def _likely_places(
         self, mailbox: Mailbox, ref: str, folder: str | None
     ) -> list[Sequence[MailList]]:
         likely: list[Sequence[MailList]] = []
+        asked = mailbox.tree.named(folder) if folder else None
+        if asked is not None:
+            likely.append(mailbox.places(asked))
         known = self._handed_out.place(ref) or self._registry.locate(ref)
         if isinstance(known, FolderLocator):
             listed = mailbox.tree.named(known.folder)
@@ -225,9 +230,6 @@ class LocalMail:
                     if known.view is None or place.tab in (None, known.view)
                 ]
             )
-        asked = mailbox.tree.named(folder) if folder else None
-        if asked is not None:
-            likely.append(mailbox.places(asked))
         return [*likely, mailbox.all_places]
 
     def _mailbox(self, revision: int) -> Mailbox | None:
@@ -244,6 +246,22 @@ class LocalMail:
             self._registry.remember([Row(row.summary, NO_NODE) for row in found], place)
             for row in found:
                 self._handed_out.note(row.summary.key, folder_place(row))
+
+
+def keys_apart(found: Sequence[Match]) -> list[str]:
+    owners: dict[str, int] = {}
+    keys: list[str] = []
+    for match in found:
+        row = match.row
+        owner = owners.setdefault(row.summary.key, row.header.message)
+        keys.append(row.summary.key if owner == row.header.message else message_key(row))
+    return keys
+
+
+def coverage_note(oldest: str, days: int | None, today: date) -> Warnings:
+    if days is None or not oldest or oldest <= (today - timedelta(days=days)).isoformat():
+        return ()
+    return (f"Outlook keeps this list on this Mac only since {oldest}; {LOAD_OLDER}",)
 
 
 def folder_place(row: MailRow) -> FolderLocator:
@@ -278,8 +296,10 @@ def searched(mailbox: Mailbox, area: SearchArea, folder: str | None) -> frozense
     if area not in FOLDER_AREAS:
         return frozenset(item.key for item in mailbox.tree.own if item.type not in NOT_SEARCHED)
     asked = mailbox.tree.named(folder or "")
-    if asked is None:
+    if asked is None or asked.type in NOT_SEARCHED:
         return frozenset()
     if area is SearchArea.SUBFOLDERS:
-        return frozenset(item.key for item in mailbox.tree.below(asked))
+        return frozenset(
+            item.key for item in mailbox.tree.below(asked) if item.type not in NOT_SEARCHED
+        )
     return frozenset({asked.key})

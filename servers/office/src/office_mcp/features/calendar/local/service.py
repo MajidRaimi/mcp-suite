@@ -98,7 +98,7 @@ class LocalCalendar:
             return ""
         starts = [
             event
-            for event in self._tables.events.records()
+            for event in self._own_events()
             if event.is_shown and series_uid(event.uid) == wanted
         ]
         chosen = chosen_occurrence(starts, invite, received)
@@ -119,16 +119,24 @@ class LocalCalendar:
             self._opened = (revision, tuple(self._read_events()))
         return self._opened[1]
 
+    def _own_events(self) -> list[StoredEvent]:
+        own = [key for key, calendar in self._tables.calendars.items() if calendar.is_own]
+        if len(own) != 1:
+            return []
+        return [event for event in self._tables.events.records() if event.calendar == own[0]]
+
     def _read_events(self) -> Iterable[Known]:
-        for stored in self._tables.events.records():
+        for stored in self._own_events():
             event = calendar_event(stored, self._zone)
             if event is not None:
                 yield Known(event, stored)
 
-    def _details(self, known: Known) -> EventDetails:
+    def _details(self, known: Known) -> EventDetails | None:
         event, stored = known.event, known.stored
+        join_url = self._tables.details.get(stored.detail)
+        if stored.invitees is None or join_url is None:
+            return None
         attendees = attendee_list(stored.invitees)
-        join_url = self._tables.details.get(stored.detail) or ""
         peek = Peek(
             subject=event.subject,
             time_text="",

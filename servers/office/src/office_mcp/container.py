@@ -145,7 +145,9 @@ def build_container(settings: Settings) -> Container:
     registry = RefRegistry()
     stamps = change_stamps(settings)
     runner = build_runner(settings, stamps.apps.mark)
-    recent_weeks = RecentWeeks(time.monotonic, on_clear=stamps.calendar.mark)
+    recent_weeks = RecentWeeks(
+        time.monotonic, on_clear=stamps.calendar.mark, changed_ago=stamps.calendar.age
+    )
     runtime = Lazy(lambda: build_guarded_runtime(settings, lambda: outlook.get()))
     outlook = Lazy(lambda: build_outlook_driver(runtime.get(), registry))
     teams = Lazy(lambda: build_teams_driver(runtime.get(), refuse_typed_work))

@@ -38,11 +38,14 @@ class BodyTexts:
         for message, place in places.items():
             known = self._texts.get(message)
             if known is None or known.place != place:
-                self._texts[message] = KnownText(place, self._words(message))
-        for message in self._texts.keys() - places.keys():
-            del self._texts[message]
+                self._read(message, place)
+        for message in set(self._texts) - places.keys():
+            self._texts.pop(message, None)
         self._complete.set()
 
-    def _words(self, message: int) -> str:
+    def _read(self, message: int, place: Place) -> None:
         html = self._bodies.html(message)
-        return content_words(html) if html is not None else ""
+        if html is None:
+            self._texts.pop(message, None)
+        else:
+            self._texts[message] = KnownText(place, content_words(html))

@@ -24,7 +24,9 @@ from office_mcp.shared.runtime import Runtime
 from office_mcp.shared.settings import Settings
 
 MAIL_SETTLES_IN = 4.0
-CALENDAR_SETTLES_IN = 300.0
+CALENDAR_SETTLES_IN = 120.0
+MAIL_SEEN_WITHIN = 60.0
+CALENDAR_SEEN_WITHIN = 300.0
 
 
 @dataclass(frozen=True)
@@ -66,7 +68,7 @@ def build_local_reading(
         store,
         events,
         stored_notes(index, events.details),
-        Settling(stamps.calendar, CALENDAR_SETTLES_IN),
+        Settling(stamps.calendar, CALENDAR_SETTLES_IN, CALENDAR_SEEN_WITHIN),
         runtime.today,
         zone,
     )
@@ -77,7 +79,7 @@ def build_local_reading(
         texts,
         outlook.registry,
         outlook.gateway.focused_tab,
-        Settling(stamps.apps, MAIL_SETTLES_IN),
+        Settling(stamps.apps, MAIL_SETTLES_IN, MAIL_SEEN_WITHIN),
         runtime.today,
         zone,
         calendar.invitation,

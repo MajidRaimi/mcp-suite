@@ -153,6 +153,8 @@ class MailTools:
             email = mail.read(
                 ref, folder, keep_unread, max_body, max_messages, body_offset, message, details
             )
+            if not keep_unread:
+                self._runner.note_change()
             return email_record(email, mail.warnings())
 
         return self._read(work)

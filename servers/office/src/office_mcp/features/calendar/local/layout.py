@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from enum import IntEnum
+from functools import partial
 from typing import Any
 
 from office_mcp.features.calendar.models import MyResponse
@@ -25,11 +26,15 @@ RESPONSES = {
 
 
 class Kind(IntEnum):
+    CALENDAR = 0x68
     EVENT = 0x6B
     EVENT_DETAIL = 0x6C
 
 
-TAGS: dict[Kind, int] = {Kind.EVENT: 0x455, Kind.EVENT_DETAIL: 0x348}
+TAGS: dict[Kind, int] = {Kind.CALENDAR: 0x3D1, Kind.EVENT: 0x455, Kind.EVENT_DETAIL: 0x348}
+
+
+FULL_RIGHTS = "7F"
 
 
 class EventType(IntEnum):
@@ -46,8 +51,26 @@ class Invitee:
 
 
 @dataclass(frozen=True, slots=True)
+class InviteeBlock:
+    people: tuple[Invitee, ...]
+    end: int
+
+
+@dataclass(frozen=True, slots=True)
+class StoredCalendar:
+    name: str
+    rights: str
+    owner: str
+
+    @property
+    def is_own(self) -> bool:
+        return bool(self.owner) and self.rights == FULL_RIGHTS
+
+
+@dataclass(frozen=True, slots=True)
 class StoredEvent:
     uid: str
+    calendar: int
     detail: int
     type: int
     start: datetime | None
@@ -60,7 +83,7 @@ class StoredEvent:
     show_as: str
     my_response: MyResponse
     online: bool
-    invitees: tuple[Invitee, ...]
+    invitees: tuple[Invitee, ...] | None
 
     @property
     def recurring(self) -> bool:
@@ -73,16 +96,18 @@ class StoredEvent:
 
 @dataclass(frozen=True)
 class EventTables:
+    calendars: Table[int, StoredCalendar]
     events: Table[str, StoredEvent]
     details: Table[int, str]
 
     @property
     def all(self) -> tuple[Table[Any, Any], ...]:
-        return (self.events, self.details)
+        return (self.calendars, self.events, self.details)
 
 
 def event_tables() -> EventTables:
     return EventTables(
+        calendars=Table(Kind.CALENDAR, TAGS[Kind.CALENDAR], read_calendar, object_key),
         events=Table(Kind.EVENT, TAGS[Kind.EVENT], read_event, event_key, event_rank),
         details=Table(Kind.EVENT_DETAIL, TAGS[Kind.EVENT_DETAIL], read_join_link, object_key),
     )
@@ -96,9 +121,14 @@ def event_rank(item: HxObject) -> Rank:
     return (int(item.trusted), item.long(288), item.stamp)
 
 
+def read_calendar(item: HxObject) -> StoredCalendar:
+    return StoredCalendar(name=item.text(780), rights=item.text(796), owner=item.text(880))
+
+
 def read_event(item: HxObject) -> StoredEvent:
     return StoredEvent(
         uid=item.text(820, item.tag),
+        calendar=item.word(224),
         detail=item.word(180),
         type=item.word(904),
         start=item.moment(584),
@@ -109,7 +139,7 @@ def read_event(item: HxObject) -> StoredEvent:
         organizer=clean(item.text(884)),
         organizer_address=clean(item.text(892)),
         show_as=show_as(item.word(816)),
-        my_response=RESPONSES.get(item.word(992), MyResponse.UNKNOWN),
+        my_response=my_response(item),
         online=bool(item.byte(1083) >> 4 & 1),
         invitees=read_invitees(item),
     )
@@ -119,28 +149,65 @@ def read_join_link(item: HxObject) -> str:
     return item.text(700).strip()
 
 
+def my_response(item: HxObject) -> MyResponse:
+    return RESPONSES.get(item.word(992), MyResponse.UNKNOWN)
+
+
 def show_as(value: int) -> str:
     return SHOW_AS[value] if value < len(SHOW_AS) else ""
 
 
-def read_invitees(item: HxObject) -> tuple[Invitee, ...]:
-    start = invitees_start(item)
-    if start is None or start + COUNT_BYTES > len(item.raw):
-        return ()
+def read_invitees(item: HxObject) -> tuple[Invitee, ...] | None:
+    exact = [
+        block.people
+        for block in map(partial(invitee_block, item), text_ends(item))
+        if block is not None and block.end == len(item.raw)
+    ]
+    if len(exact) == 1:
+        return believable(item, exact[0])
+    after_subject = invitees_start(item)
+    if after_subject is None:
+        return None
+    if after_subject == len(item.raw):
+        return believable(item, ())
+    block = invitee_block(item, after_subject)
+    return believable(item, block.people) if block is not None else None
+
+
+def believable(item: HxObject, people: tuple[Invitee, ...]) -> tuple[Invitee, ...] | None:
+    if people:
+        return people
+    invited = my_response(item) not in (MyResponse.ORGANIZER, MyResponse.UNKNOWN)
+    return None if invited and item.text(892) else ()
+
+
+def text_ends(item: HxObject) -> list[int]:
+    last = min(item.tag, len(item.raw)) - 2 * WORD_BYTES
+    spans = (item.span(at, item.text_base) for at in range(0, last + 1, WORD_BYTES))
+    return sorted({span[1] for span in spans if span is not None})
+
+
+def invitee_block(item: HxObject, start: int) -> InviteeBlock | None:
+    if start + COUNT_BYTES > len(item.raw):
+        return None
     count = item.word(start)
     if count > MAX_ATTENDEES:
-        return ()
-    found: list[Invitee] = []
+        return None
+    people: list[Invitee] = []
     at = start + COUNT_BYTES
     for _ in range(count):
         name, at = short_text(item.raw, at)
         address, at = short_text(item.raw, at)
-        if at + 3 * WORD_BYTES > len(item.raw):
-            return ()
+        if at + 3 * WORD_BYTES > len(item.raw) or not is_address(address):
+            return None
         response = RESPONSES.get(item.word(at + WORD_BYTES), MyResponse.UNKNOWN)
-        found.append(Invitee(clean(name), clean(address), item.word(at) != 0, response))
+        people.append(Invitee(clean(name), clean(address), item.word(at) != 0, response))
         at += 3 * WORD_BYTES
-    return tuple(found)
+    return InviteeBlock(tuple(people), at)
+
+
+def is_address(text: str) -> bool:
+    return not text or "@" in text or text.startswith("/")
 
 
 def invitees_start(item: HxObject) -> int | None:

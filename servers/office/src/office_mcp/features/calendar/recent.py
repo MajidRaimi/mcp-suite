@@ -30,10 +30,12 @@ class RecentWeeks:
         clock: Callable[[], float],
         lifetime: float = LIFETIME_SECONDS,
         on_clear: Callable[[], None] = lambda: None,
+        changed_ago: Callable[[], float | None] = lambda: None,
     ) -> None:
         self._clock = clock
         self._lifetime = lifetime
         self._on_clear = on_clear
+        self._changed_ago = changed_ago
         self._weeks: tuple[KeptWeek, ...] = ()
         self._lock = threading.Lock()
 
@@ -60,7 +62,9 @@ class RecentWeeks:
         return EventListing(query, events, age_seconds=round(age))
 
     def _fresh(self) -> tuple[KeptWeek, ...]:
-        oldest = self._clock() - self._lifetime
+        changed = self._changed_ago()
+        lifetime = self._lifetime if changed is None else min(self._lifetime, changed)
+        oldest = self._clock() - lifetime
         return tuple(week for week in self._weeks if week.read_at > oldest)
 
 

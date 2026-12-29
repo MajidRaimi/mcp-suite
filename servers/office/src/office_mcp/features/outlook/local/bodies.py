@@ -32,8 +32,10 @@ class StoredBodies:
         self._bodies = bodies
         self._profile = profile
 
-    def has(self, message: int) -> bool:
-        return bool(self._bodies.copies(message))
+    def is_empty(self, message: int) -> bool:
+        copies = self._bodies.copies(message)
+        item = self._index.load(copies[0].place) if copies else None
+        return item is not None and not any(inline_bodies(item)) and not any(body_paths(item))
 
     def html(self, message: int) -> str | None:
         for copy in self._bodies.copies(message):

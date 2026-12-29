@@ -112,13 +112,13 @@ def fits_marks(row: MailRow, message: MailRow, filters: SearchFilters) -> bool:
     return all(wanted is None or wanted == present for wanted, present in checks)
 
 
-def shown(match: Match, index: int) -> Summary:
-    summary = replace(match.row.summary, group=ALL_RESULTS, index=index)
+def shown(match: Match, index: int, key: str, message_key: str) -> Summary:
+    summary = replace(match.row.summary, group=ALL_RESULTS, index=index, key=key)
     if match.message.header.message == match.row.header.message:
         return summary
-    return replace(summary, thread=(matched_line(match.message.summary),))
+    return replace(summary, thread=(matched_line(match.message.summary, message_key),))
 
 
-def matched_line(summary: Summary) -> str:
+def matched_line(summary: Summary, key: str) -> str:
     preview = summary.preview[:PREVIEW_CHARS]
-    return f"{summary.title} | {summary.date} | {preview} | key {summary.key}"
+    return f"{summary.title} | {summary.date} | {preview} | key {key}"

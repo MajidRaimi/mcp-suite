@@ -64,10 +64,10 @@ class LocalStore:
         try:
             self._let_settle(settling)
             if not self._index.ready:
-                raise LocalStoreError(NOT_READY)
+                raise LocalStoreError(self._index.refusal or NOT_READY)
             health = self._current_health()
             with self._index.current() as revision:
-                self._require_recent(health)
+                self._require_recent(health, settling)
                 found = work(revision)
         except OfficeError as error:
             self.problem = str(error)
@@ -123,9 +123,11 @@ class LocalStore:
         self._checked = (self._clock(), health)
         return health
 
-    def _require_recent(self, health: StoreHealth) -> None:
+    def _require_recent(self, health: StoreHealth, settling: Settling) -> None:
         written = self._index.written_at
         if written is None:
             raise LocalStoreError(QUIET)
+        if settling.is_missing_from(written):
+            raise LocalStoreError(SETTLING)
         if not health.confirmed and (self._now() - written).total_seconds() > QUIET_SECONDS:
             raise LocalStoreError(QUIET)

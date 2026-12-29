@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from typing import Protocol
@@ -94,18 +95,18 @@ class PeopleService:
         self._source = source
         self._scopes = scopes
         self._waiter = waiter
+        self._lock = threading.Lock()
         self._recent: OrderedDict[str, Contact] = OrderedDict()
 
     def remember(self, people: Iterable[Person]) -> None:
-        for person in people:
-            contact = contact_from(person)
-            if contact is None:
-                continue
-            address = contact.email.casefold()
-            self._recent[address] = contact
-            self._recent.move_to_end(address)
-        while len(self._recent) > RECENT_CAPACITY:
-            self._recent.popitem(last=False)
+        contacts = [contact for contact in map(contact_from, people) if contact is not None]
+        with self._lock:
+            for contact in contacts:
+                address = contact.email.casefold()
+                self._recent[address] = contact
+                self._recent.move_to_end(address)
+            while len(self._recent) > RECENT_CAPACITY:
+                self._recent.popitem(last=False)
 
     def lookup(self, query: str, limit: int) -> list[Contact]:
         with self._scopes(PEOPLE_SCOPE) as ui:
@@ -115,7 +116,7 @@ class PeopleService:
                 lambda: typed_rows(self._source.rows()), SUGGESTION_WAIT_SECONDS
             )
         suggested = parse_suggestions(rows or [])
-        recent = [
-            contact for contact in reversed(self._recent.values()) if matches_query(contact, query)
-        ]
+        with self._lock:
+            known = list(reversed(self._recent.values()))
+        recent = [contact for contact in known if matches_query(contact, query)]
         return unique_contacts([*suggested, *recent])[: max(limit, 0)]

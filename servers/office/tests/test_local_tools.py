@@ -104,7 +104,7 @@ def test_needs_reply_and_follow_ups_use_the_store(office: Desk) -> None:
 
 def calendar_tools(folder: Path, lock: MemoryUiLock) -> CalendarTools:
     nine = datetime(TODAY.year, TODAY.month, TODAY.day, 6, tzinfo=UTC)
-    local = local_calendar(folder, Booking(1, "Budget", nine, notes="<p>Bring it</p>"))
+    local = local_calendar(folder, Booking(1, "Budget", nine, notes="<p>Bring it</p>", response=3))
     rig = calendar_rig(CalendarDesk([DeskEvent("On screen", TODAY)]))
     return CalendarTools(
         runner(lock), Lazy(lambda: rig.service), Owner("Jane Doe"), local=lambda: local
