@@ -171,7 +171,9 @@ def read_invitees(item: HxObject) -> tuple[Invitee, ...] | None:
     if after_subject == len(item.raw):
         return believable(item, ())
     block = invitee_block(item, after_subject)
-    return believable(item, block.people) if block is not None else None
+    if block is None or (block.end != len(item.raw) and len(block.people) < LISTED_AT_MOST):
+        return None
+    return believable(item, block.people)
 
 
 def believable(item: HxObject, people: tuple[Invitee, ...]) -> tuple[Invitee, ...] | None:

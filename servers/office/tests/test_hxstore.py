@@ -266,3 +266,24 @@ def test_directory_entries_have_short_and_long_keys(
     entries: bytes, count: int, expected: list[int] | None
 ) -> None:
     assert listed_offsets(entries, count) == expected
+
+
+def test_a_directory_that_was_torn_once_is_read_again(
+    builder: StoreBuilder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    offset = builder.add(note(8, "deleted later"))
+    path = builder.save()
+    blocks = StoreFile(path, lz4_inflater())
+    table = Table(KIND, TAG, read_text, object_key)
+    index = StoreIndex(blocks, [table])
+    index.refresh()
+    builder.unlisted.add(offset)
+    rewrite(builder)
+    whole = blocks.directory
+    answers = iter([None, None, None])
+    monkeypatch.setattr(blocks, "directory", lambda: next(answers, whole()))
+
+    index.refresh()
+    index.refresh()
+
+    assert table.get(8) is None

@@ -29,9 +29,9 @@ class BodyTexts:
     def complete(self) -> bool:
         return self._complete.is_set()
 
-    def of(self, message: int) -> str:
+    def of(self, message: int) -> str | None:
         known = self._texts.get(message)
-        return known.words if known is not None else ""
+        return known.words if known is not None else None
 
     def update(self) -> None:
         self._absent = {}
@@ -50,6 +50,8 @@ class BodyTexts:
 
     def _read(self, message: int, place: Place) -> None:
         html = self._bodies.html(message)
+        if html is None and self._bodies.is_empty(message):
+            html = ""
         if html is None:
             self._texts.pop(message, None)
             self._absent[message] = place

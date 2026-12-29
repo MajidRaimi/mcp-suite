@@ -43,6 +43,10 @@ SEARCHED_HERE = (
     "subject, people, text and attachment names of the mail that Outlook keeps on this Mac; "
     "full=true asks Outlook's own search, which also looks inside attached files"
 )
+WITHOUT_TEXT = (
+    "; {count} mails whose text is not on this Mac were searched by subject, people, files and "
+    "preview only"
+)
 SEARCHED_BY_OUTLOOK = "Outlook's own search"
 ViewName = Literal["current", "focused", "other", "both"]
 ScopeName = Literal["folder", "subfolders", "mailbox", "all"]
@@ -201,7 +205,11 @@ class MailTools:
                 found, warnings = kept
                 page = Page(tuple(row.to_record() for row in found.results), offset, found.more)
                 head = {"query": query, "scope": scope, "applied": dict(found.applied)}
-                return {**head, **local_page(page, warnings), "searched": SEARCHED_HERE}
+                return {
+                    **head,
+                    **local_page(page, warnings),
+                    "searched": searched_here(found.without_text),
+                }
 
         def work(mail: MailService, deadline: Deadline) -> Page:
             filters = asked()
@@ -336,6 +344,10 @@ class MailTools:
             return {**page_record(page, mail.warnings()), "source": Source.WINDOW.value}
 
         return self._read(run)
+
+
+def searched_here(without_text: int) -> str:
+    return SEARCHED_HERE + (WITHOUT_TEXT.format(count=without_text) if without_text else "")
 
 
 def local_page(page: Page, warnings: Sequence[str]) -> Record:

@@ -13,6 +13,7 @@ from office_mcp.features.teams.chats.listing import ChatLister, ChatListing, Cha
 from office_mcp.features.teams.chats.models import Chat
 from office_mcp.features.teams.chats.service import ChatService
 from office_mcp.features.teams.messages.models import Conversation
+from office_mcp.features.teams.messages.newest import is_behind_list, is_listed_text
 from office_mcp.features.teams.messages.service import ChatRead, MessageService
 from office_mcp.features.teams.reading.unread import UnreadKeeper
 from office_mcp.features.teams.reading.view import ReadScope, ReadScopeFactory
@@ -30,6 +31,10 @@ from office_mcp.shared.runner import Deadline
 from office_mcp.shared.scope import ScopeOptions
 
 RESTORING = ScopeOptions(foreground=False, restore_view=True)
+BEHIND_LIST = (
+    "the chat list shows newer activity than the last message here, so the newest message may be "
+    "missing; read the chat again"
+)
 NO_MESSAGES = "Teams shows no messages in this chat"
 NOTHING_OLDER = "Teams loaded no messages older than {before}"
 
@@ -63,6 +68,15 @@ class TeamsReaders:
     activity: ActivityReader
     search: SearchReader
     channels: ChannelReader
+
+
+def behind_notes(read: ChatRead, before: str | None) -> tuple[str, ...]:
+    messages = read.conversation.messages
+    if before is not None or not messages:
+        return ()
+    newest, chat = messages[-1], read.conversation.chat
+    behind = is_behind_list(newest.sent_at, chat) and not is_listed_text(newest.text, chat)
+    return (BEHIND_LIST,) if behind else ()
 
 
 def empty_notes(read: ChatRead, before: str | None) -> tuple[str, ...]:
@@ -151,7 +165,7 @@ class TeamsReadingService:
         before: str | None,
     ) -> ChatReading:
         read = self._readers.messages.open_and_read(chat, limit, older, deadline, before)
-        notes = empty_notes(read, before)
+        notes = (*empty_notes(read, before), *behind_notes(read, before))
         if not keep_unread:
             return ChatReading(read.conversation, restored_unread=False, notes=notes)
         outcome = self._readers.unread.keep(read)

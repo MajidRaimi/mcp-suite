@@ -7,6 +7,7 @@ from enum import Enum, auto
 from office_mcp.features.teams.gateway import TeamsGateway
 from office_mcp.features.teams.header import chat_header, header_name
 from office_mcp.features.teams.messages.parse import message_pane, shown_message_ids
+from office_mcp.shared.errors import UiTimeoutError
 from office_mcp.shared.node import Node
 from office_mcp.shared.waiting import Waiter
 
@@ -15,6 +16,7 @@ UNSURE_QUIET_SECONDS = 1.0
 COUNT_POLL = 0.05
 SWITCH_WAIT = 1.5
 SWITCH_POLL = 0.03
+PANE_GONE = "Teams left the messages while they were loading, so nothing was read; try again"
 
 
 class Compared(Enum):
@@ -63,10 +65,10 @@ class PaneLoading:
                 return shown
             left = max(0.0, deadline - self.waiter.clock())
             changed = self._changes_within(shown, min(needed, left))
-            shown = self._pane_now(shown)
-            if changed:
+            shown = self._pane_now(shown, deadline)
+            if changed and self.waiter.clock() < deadline:
                 continue
-            if needed <= left:
+            if not changed and needed <= left:
                 self._remember(place, shown, compared)
             return shown
 
@@ -94,6 +96,13 @@ class PaneLoading:
         now = self.gateway.look(header)
         return now.dom_id, header_name(now)
 
-    def _pane_now(self, pane: Node) -> Node:
-        shown = message_pane(self.gateway.look(pane))
-        return shown or message_pane(self.gateway.snapshot()) or pane
+    def _pane_now(self, pane: Node, deadline: float) -> Node:
+        shown = message_pane(self.gateway.look(pane)) or message_pane(self.gateway.snapshot())
+        if shown is not None:
+            return shown
+        left = max(0.0, deadline - self.waiter.clock())
+        return self.waiter.require(
+            lambda: message_pane(self.gateway.snapshot()),
+            lambda: UiTimeoutError(PANE_GONE),
+            left,
+        )

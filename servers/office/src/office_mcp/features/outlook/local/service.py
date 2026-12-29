@@ -165,7 +165,9 @@ class LocalMail:
             )
             self._remember([match.row for match, key in matches if key == match.row.summary.key])
             applied = request.filters.applied_here()
-            return SearchResult(query, area, page, request.offset, len(found) > end, applied)
+            return SearchResult(
+                query, area, page, request.offset, len(found) > end, applied, search.without_text
+            )
 
         return self._store.answer(work, self._settling)
 

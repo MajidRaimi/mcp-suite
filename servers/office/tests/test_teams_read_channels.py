@@ -325,3 +325,32 @@ def test_conversation_layout_counts_as_an_open_channel() -> None:
     row = next(row for row in parse_channels(root) if row.channel.channel == "General")
 
     assert shows_channel(root, row)
+
+
+@pytest.mark.parametrize(("delay", "answered"), [(0.5, True), (1.5, True), (60.0, False)])
+def test_posts_of_the_channel_before_are_never_returned(delay: float, answered: bool) -> None:
+    def screen(channel: str, *threads: Node) -> Node:
+        title = f"Teams and Channels | Project Atlas | {channel}"
+        return teams_screen(TeamsApp.TEAMS, tree(channel), conversation_pane(*threads), title=title)
+
+    lunch = conversation_post(
+        "1790000900000", "Carol Example", "October 20, 2026 9:00 AM", "", "Lunch"
+    )
+    gateway = FakeTeamsGateway([screen("General", *conversation_threads())])
+    rig = teams_rig(gateway)
+    clock = rig.app.clock
+
+    def press(node: Node) -> None:
+        if node.handle == "channel:Budget":
+            gateway.show(screen("Budget", *conversation_threads()))
+            clock.alarms.append((clock() + delay, lambda: gateway.show(screen("Budget", lunch))))
+
+    gateway.on_press = press
+    reading = build_teams_reading(fake_runtime(), rig.driver)
+
+    if answered:
+        found = reading.channel_read("Project Atlas", "Budget", 20, replies=False)
+        assert [post.author for post in found.value.posts] == ["Carol Example"]
+    else:
+        with pytest.raises(UiTimeoutError, match="another channel"):
+            reading.channel_read("Project Atlas", "Budget", 20, replies=False)

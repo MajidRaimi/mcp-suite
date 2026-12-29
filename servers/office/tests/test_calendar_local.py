@@ -208,3 +208,13 @@ def test_a_people_list_that_cannot_be_read_is_left_to_teams(tmp_path: Path) -> N
     event = listed(calendar, asked()).events[0]
 
     assert calendar.event(event.id) is None
+
+
+@pytest.mark.parametrize("counted", [0, 2])
+def test_a_people_list_that_ends_too_early_is_left_to_teams(tmp_path: Path, counted: int) -> None:
+    people = [Person(f"P{at}", f"p{at}@example.com") for at in range(5)]
+    booking = Booking(1, "Budget", NINE, people=people, counted=counted, response=3)
+    calendar = local_calendar(tmp_path, booking)
+    event = listed(calendar, asked()).events[0]
+
+    assert calendar.event(event.id) is None

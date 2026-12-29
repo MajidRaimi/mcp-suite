@@ -46,7 +46,7 @@ class MailSearch:
         mailbox: Mailbox,
         people: Callable[[int], list[Recipient]],
         files: Callable[[int], list[StoredAttachment]],
-        body: Callable[[int], str],
+        body: Callable[[int], str | None],
         zone: tzinfo,
     ) -> None:
         self._mailbox = mailbox
@@ -54,6 +54,7 @@ class MailSearch:
         self._files = files
         self._body = body
         self._zone = zone
+        self.without_text = 0
 
     def results(
         self, details: Iterable[Detail], folders: frozenset[int], asked: Question
@@ -95,7 +96,13 @@ class MailSearch:
         files = fold(" ".join(item.name for item in self._files(detail.message)))
         near = f"{subject}\n{sender}\n{people}\n{files}"
         left = tuple(word for word in asked.words if not word.found_in(near))
-        return not left or all_found(left, self._body(detail.message))
+        if not left:
+            return True
+        body = self._body(detail.message)
+        if body is None:
+            self.without_text += 1
+            body = fold(detail.preview)
+        return all_found(left, body)
 
 
 def all_found(terms: Iterable[Term], folded: str) -> bool:

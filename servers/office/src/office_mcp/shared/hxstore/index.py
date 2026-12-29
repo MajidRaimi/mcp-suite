@@ -15,7 +15,7 @@ from office_mcp.shared.hxstore.tables import Place, Table
 
 ROUNDS = 3
 TURNS_TO_LIST = 2
-MAX_MISSED = 5
+MAX_MISSED = 9
 NANOSECONDS = 1_000_000_000
 MAX_DAMAGED_SHARE = 0.02
 MIN_DAMAGED = 20
@@ -51,6 +51,10 @@ class Listed:
         self._new: dict[BlockRef, int] = {}
         self._gone: set[BlockRef] = set()
         self._listed: set[BlockRef] = set()
+
+    @property
+    def up_to_date(self) -> bool:
+        return self._version is not None and self._missed == 0
 
     @property
     def known(self) -> bool:
@@ -125,7 +129,7 @@ class StoreIndex:
             raise LocalStoreError(UNKNOWN_LAYOUT)
         for _ in range(ROUNDS):
             stamp = self._blocks.stamp()
-            if stamp == self._stamp and self._listed.known:
+            if stamp == self._stamp and self._listed.up_to_date:
                 return
             refs = self._blocks.refs()
             whole = self._take(self._listed.current(refs, self._blocks.directory()))

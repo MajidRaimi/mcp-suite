@@ -4,7 +4,9 @@ from dataclasses import replace
 from datetime import UTC
 
 import pytest
-from fakes.trees import message, teams_window
+from fakes.drivers import fake_runtime, teams_rig
+from fakes.teams_gateway import FakeTeamsGateway
+from fakes.trees import chat_row, message, teams_window
 
 from office_mcp.features.teams.chats.models import Chat
 from office_mcp.features.teams.loading import FILL_WAIT, UNSURE_QUIET_SECONDS, Compared
@@ -17,6 +19,7 @@ from office_mcp.features.teams.messages.newest import (
     is_listed_time,
     quiet_for_newest,
 )
+from office_mcp.features.teams.reading.factory import build_teams_reading
 from office_mcp.shared.node import Node
 
 OLDER = "1792400000000"
@@ -112,3 +115,22 @@ def test_the_listed_text_is_compared_without_its_sender(
 )
 def test_clock_labels_are_read_in_both_styles(label: str, clock: tuple[int, int] | None) -> None:
     assert clock_of(label) == clock
+
+
+@pytest.mark.parametrize(
+    ("text", "label", "behind"),
+    [("URGENT call me", "4:09 PM", True), ("old text", "", False)],
+)
+def test_a_chat_that_lags_behind_its_list_says_so(text: str, label: str, behind: bool) -> None:
+    thread = "19:bob@unq.gbl.spaces"
+    screen = teams_window(
+        "Chat | Bob Sample",
+        [chat_row(thread, "Bob Sample", text, label)],
+        message("1790000060000", "Bob Sample", "old text", "x"),
+        thread=thread,
+    )
+    reading = build_teams_reading(fake_runtime(), teams_rig(FakeTeamsGateway([screen])).driver)
+
+    found = reading.read("Bob Sample", 1, 0, keep_unread=False)
+
+    assert any("newest message may be missing" in note for note in found.notes) is behind

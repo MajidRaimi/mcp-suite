@@ -111,6 +111,7 @@ class Runner:
     ) -> None:
         self._on_write = on_write or (lambda: None)
         self._unfinished: list[Callable[[], None]] = []
+        self._finishing: threading.Thread | None = None
         self._lock = lock
         self._clock = clock
         self._lock_timeout = lock_timeout
@@ -158,9 +159,15 @@ class Runner:
     def later(self, finish: Callable[[], None]) -> None:
         self._unfinished.append(finish)
 
+    def await_finished(self, seconds: float) -> None:
+        finishing = self._finishing
+        if finishing is not None:
+            finishing.join(seconds)
+
     def _let_go(self) -> None:
         if self._unfinished:
-            threading.Thread(target=self._finish, name="office-finishing").start()
+            self._finishing = threading.Thread(target=self._finish, name="office-finishing")
+            self._finishing.start()
         else:
             self._lock.release()
 

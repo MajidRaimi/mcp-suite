@@ -18,7 +18,9 @@ from fakes.store_mail import (
 )
 
 from office_mcp.features.outlook.listing import fingerprint, parse_summary
+from office_mcp.features.outlook.local.service import SearchRequest
 from office_mcp.features.outlook.local.words import content_words
+from office_mcp.features.outlook.mail.filters import SearchFilters
 from office_mcp.features.outlook.mail.search import SearchArea
 from office_mcp.features.outlook.models import Source
 from office_mcp.features.outlook.rows import FolderLocator, SearchLocator, SearchScope
@@ -421,3 +423,17 @@ def test_a_snoozed_mail_and_one_without_a_subject_look_like_in_the_window(tmp_pa
         ("20/11/2026", "2026-11-20", "Omar Example, Later"),
         ("Yesterday", "2026-11-15", "Omar Example, No subject"),
     ]
+
+
+def test_a_search_counts_the_mails_whose_text_is_not_here(tmp_path: Path) -> None:
+    office = desk(
+        tmp_path,
+        Mail(11, "One", riyadh(16), body="<p>zebra</p>"),
+        Mail(12, "Two", riyadh(15), body=None),
+    )
+    request = SearchRequest("zebra", SearchArea.MAILBOX, None, 25, 0, SearchFilters())
+
+    found = office.mail.search(request)
+
+    assert found is not None
+    assert (len(found[0].results), found[0].without_text) == (1, 1)

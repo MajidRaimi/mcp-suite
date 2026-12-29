@@ -183,7 +183,7 @@ class Mailbox:
         ):
             return built.row
         row = self._message_row(detail, found or header_from(detail, place), place)
-        if row is not None:
+        if row is not None and detail.message_class != MEETING_REQUEST:
             self._built[detail.message] = BuiltMessage(detail, found, place, row)
         return row
 

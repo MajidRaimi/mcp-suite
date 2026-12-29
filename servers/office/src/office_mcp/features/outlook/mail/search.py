@@ -52,6 +52,7 @@ class SearchResult:
     offset: int = 0
     more: bool = False
     applied: Mapping[str, str] = field(default_factory=dict)
+    without_text: int = 0
 
 
 class SearchScopeControl(Protocol):

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
-from collections.abc import Sequence, Set
+from collections.abc import Callable, Sequence, Set
 from dataclasses import replace
+from functools import partial
+from socket import socket
 
 import uvicorn
 from mcp.server.mcpserver import MCPServer
@@ -18,10 +21,12 @@ from office_mcp.features.persona.render import instructions_block
 from office_mcp.shared.errors import SettingsError
 from office_mcp.shared.http import BearerTokenMiddleware, transport_security
 from office_mcp.shared.registry import ToolGroup, ToolSpec, annotations_for
+from office_mcp.shared.runner import Runner
 from office_mcp.shared.settings import TRANSPORTS, Settings, parse_port, parse_transport
 
 STREAMABLE_HTTP_PATH = "/mcp"
 UPFRONT_META = {"anthropic/alwaysLoad": True}
+FINISHING_SECONDS = 10.0
 
 
 def server_instructions(container: Container, tools: Set[str]) -> str:
@@ -78,11 +83,22 @@ def http_app(server: MCPServer, settings: Settings) -> Starlette:
     return app
 
 
-def serve(server: MCPServer, settings: Settings) -> None:
+class PatientServer(uvicorn.Server):
+    def __init__(self, config: uvicorn.Config, before_exit: Callable[[], None]) -> None:
+        super().__init__(config)
+        self._before_exit = before_exit
+
+    async def shutdown(self, sockets: list[socket] | None = None) -> None:
+        await super().shutdown(sockets)
+        await asyncio.to_thread(self._before_exit)
+
+
+def serve(server: MCPServer, settings: Settings, runner: Runner) -> None:
     if settings.transport == "stdio":
         server.run("stdio")
         return
-    uvicorn.run(http_app(server, settings), host=settings.host, port=settings.port)
+    config = uvicorn.Config(http_app(server, settings), host=settings.host, port=settings.port)
+    PatientServer(config, partial(runner.await_finished, FINISHING_SECONDS)).run()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -128,7 +144,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(f"office-mcp: {error}", file=sys.stderr)
         raise SystemExit(2) from error
     container.warm_up()
-    serve(server, settings)
+    serve(server, settings, container.runner)
 
 
 if __name__ == "__main__":

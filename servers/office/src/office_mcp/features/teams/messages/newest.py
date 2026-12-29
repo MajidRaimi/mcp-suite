@@ -52,6 +52,20 @@ def is_listed_time(sent_at: str, chat: Chat) -> bool:
     return clock is None or clock == (sent.hour, sent.minute)
 
 
+def is_behind_list(sent_at: str, chat: Chat) -> bool:
+    try:
+        sent = datetime.fromisoformat(sent_at)
+    except ValueError:
+        return False
+    day = sent.date().isoformat()
+    if chat.last_active is None:
+        return False
+    if day != chat.last_active:
+        return day < chat.last_active
+    clock = clock_of(chat.time_label)
+    return clock is not None and (sent.hour, sent.minute) < clock
+
+
 def is_listed_text(text: str, chat: Chat) -> bool:
     listed = normalize(chat.preview)
     if chat.from_me or chat.kind != "chat":

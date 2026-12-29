@@ -16,6 +16,7 @@ from office_mcp.features.teams.loading import (
     unsure_quiet,
 )
 from office_mcp.features.teams.messages.parse import message_pane, shown_message_ids
+from office_mcp.shared.errors import UiTimeoutError
 from office_mcp.shared.node import Node
 
 PLACE = "19:bob@unq.gbl.spaces"
@@ -135,3 +136,27 @@ def test_the_switch_ends_as_soon_as_the_header_shows_another_name() -> None:
     PaneLoading(gateway, fake_waiter(clock), lambda _pane: 0).await_switch(before)
 
     assert clock() == pytest.approx(0.3, abs=0.05)
+
+
+def test_a_pane_that_goes_away_ends_the_wait() -> None:
+    clock = FakeClock()
+    gateway = FakeTeamsGateway([Node(role="AXWindow", title="Calendar")])
+    loading = PaneLoading(gateway, fake_waiter(clock), lambda _: 0)
+
+    with pytest.raises(UiTimeoutError, match="nothing was read"):
+        loading.filled(PLACE, pane_with(FIRST), NOTHING, by_memory)
+
+    assert clock() <= FILL_WAIT + 0.5
+
+
+def test_a_pane_that_never_rests_is_returned_at_the_deadline() -> None:
+    clock = FakeClock()
+    gateway = FakeTeamsGateway([pane_with(FIRST)])
+
+    def always_more(_pane: Node) -> int:
+        clock.sleep(0.2)
+        return 99
+
+    loading = PaneLoading(gateway, fake_waiter(clock), always_more)
+
+    assert shown_message_ids(loading.filled(PLACE, pane_with(FIRST), NOTHING, by_memory)) == [FIRST]

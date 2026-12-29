@@ -148,7 +148,9 @@ class ChannelReader:
 
     def _open(self, row: ChannelRow) -> Node:
         root = self._gateway.snapshot()
+        stale = NOTHING
         if not shows_channel(root, row):
+            stale = frozenset(shown_message_ids(root))
             root = self._patience.reach(
                 lambda current: self._press(current, row),
                 lambda current: current if shows_channel(current, row) else None,
@@ -157,7 +159,7 @@ class ChannelReader:
                 ),
                 root,
             )
-        return self._filled(root, row)
+        return self._filled(root, row, stale)
 
     def _press(self, root: Node, row: ChannelRow) -> None:
         if shows_channel(root, row):
@@ -169,18 +171,29 @@ class ChannelReader:
         )
         self._gateway.press(next(listed, row).node)
 
-    def _filled(self, root: Node, row: ChannelRow) -> Node:
+    def _filled(self, root: Node, row: ChannelRow, stale: frozenset[str]) -> Node:
         pane = message_pane(root)
         first = frozenset(shown_message_ids(root))
         if pane is None or not first:
-            return self._settled(root)
-        filled = self._loading.filled(row.channel.channel_id, pane, NOTHING, posts_quiet)
-        if first.isdisjoint(shown_message_ids(filled)):
+            settled = self._settled(root)
+            self._require_moved(settled, row, stale)
+            return settled
+        filled = self._loading.filled(row.channel.channel_id, pane, stale, posts_quiet)
+        self._require_moved(filled, row, stale)
+        own = first - stale
+        if own and own.isdisjoint(shown_message_ids(filled)):
             raise UiTimeoutError(
                 f"Teams left the channel {row.channel.channel!r} while its posts were loading, so "
                 "nothing was read from it"
             )
         return grafted(root, pane, filled)
+
+    def _require_moved(self, shown: Node, row: ChannelRow, stale: frozenset[str]) -> None:
+        if not stale.isdisjoint(shown_message_ids(shown)):
+            raise UiTimeoutError(
+                f"Teams still showed the posts of another channel after it opened "
+                f"{row.channel.channel!r}, so nothing was read; try again"
+            )
 
     def _settled(self, root: Node) -> Node:
         latest = [root]
